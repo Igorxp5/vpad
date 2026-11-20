@@ -243,8 +243,9 @@ static int cmd_send_ff(const char *target)
 
     /* Rumble: native on our pads. */
     failures += sendff_upload(fd, FF_RUMBLE, "rumble", true, &rumble_id);
-    /* Constant: the pad advertises only FF_RUMBLE, so ff-core converts
-     * it to rumble before the upload reaches the daemon. */
+    /* Constant: the pad advertises FF_CONSTANT too (the kernel rejects
+     * unadvertised types), so this reaches the daemon, which converts
+     * it to rumble for our rumble-only source. */
     failures += sendff_upload(fd, FF_CONSTANT, "constant", true, &constant_id);
     /* Condition effect: ff-core has no conversion and the pad does not
      * advertise it: rejected in the kernel, never reaches us. */
@@ -340,6 +341,18 @@ int main(int argc, char **argv)
         fprintf(stderr, "vpad-fake-source: cannot open '%s': %s\n", node,
                 strerror(errno));
         return 1;
+    }
+
+    /* UI_SET_KEYBIT/UI_SET_ABSBIT do NOT imply the EV_KEY/EV_ABS bits in
+     * the device evbit: without UI_SET_EVBIT the created device reports
+     * no capabilities at all (docs/RESEARCH.md §6.3, verified on host). */
+    static const unsigned int ev_codes[] = { EV_KEY, EV_ABS };
+    for (size_t i = 0; i < sizeof(ev_codes) / sizeof(ev_codes[0]); i++) {
+        if (ioctl(fd, UI_SET_EVBIT, (void *)(uintptr_t)ev_codes[i]) != 0) {
+            fprintf(stderr, "vpad-fake-source: UI_SET_EVBIT(%u) failed: %s\n",
+                    ev_codes[i], strerror(errno));
+            return 1;
+        }
     }
 
     static const unsigned int codes[] = {
