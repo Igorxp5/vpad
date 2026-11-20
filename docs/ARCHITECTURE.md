@@ -1115,15 +1115,20 @@ overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
   PREFIX=/usr` into a staging tree, then `dpkg-deb --build` (fallback:
   manual `debian-binary` + `control.tar.gz` + `data.tar.gz` via `ar`).
   `postinst` runs `systemd-sysusers` and reloads udev rules; the MIT
-  `LICENSE` ships as `/usr/share/doc/vpad/copyright`.
+  `LICENSE` ships as `/usr/share/doc/vpad/copyright`. Inspecting the
+  built `.deb` uses `dpkg-deb -c` (lines prefixed with mode/owner) or
+  the uncompressed `dpkg-deb --fsys-tarfile` stream.
 - `packaging/build-rpm.sh VERSION` — runs `rpmbuild -bb
   packaging/vpad.spec` against the dist tarball. `vpad.spec` defaults
   to `License: MIT` (overridable via `vpad_license`), requires
   `systemd-devel` so the udev hotplug backend is compiled in, and
-  emits debug subpackages. RPM `Version` may not contain `-`, so the
-  version's first `-` suffix is mapped to `~` for RPM while the
-  tarball keeps the original name; `VPAD_RPM_NODEPS=1` skips build-
-  dependency checks (used by the gated tests on bare hosts).
+  disables debug subpackages (`%global debug_package %{nil}`) unless
+  `rpmbuild --with debuginfo` is given: the `find-debuginfo` brp hook
+  is a Red Hat toolchain (needs `eu-strip`) and its absence breaks
+  `%install` on other rpm hosts. RPM `Version` may not contain `-`,
+  so the version's first `-` suffix is mapped to `~` for RPM while
+  the tarball keeps the original name; `VPAD_RPM_NODEPS=1` skips
+  build-dependency checks (used by the gated tests on bare hosts).
 
 Both packages install under `/usr` (unlike the `make install` default
 `/usr/local`): the example config is relocated from `$(PREFIX)/etc` to

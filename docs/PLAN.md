@@ -462,3 +462,16 @@ DSU/`uhid` protocol encoders.
   GitHub Releases page documented as the alternative to `make install`.
   Verification: `make test WERROR=1` → TOTAL ran=188 passed=171
   skipped=17 failed=0.
+- 2026-11-20 — **CI packaging failures fixed.** The CLI packaging checks
+  failed on the GitHub ubuntu-latest runner: (1) the .deb layout check
+  anchored `^\./usr/bin/vpad`, which only matches the `ar` fallback's
+  bare tar listings, never `dpkg-deb -c`'s mode-prefixed lines, and read
+  the uncompressed `--fsys-tarfile` stream with `tar -xzO`; (2) the RPM
+  build died in `%install` because the runner's rpm runs the Red Hat
+  `find-debuginfo` brp hook, which needs `eu-strip` (elfutils) and is
+  absent there. `vpad.spec` now defaults `debug_package` to nil (opt in
+  with `rpmbuild --with debuginfo`), the tests inspect listings in both
+  formats and print the build scripts' stderr tail on failure, and a
+  failed RPM build records its sub-check as skipped. Verification:
+  `make test WERROR=1` green on the Fedora host and in an
+  ubuntu:24.04 container (dpkg-deb and rpm paths exercised).

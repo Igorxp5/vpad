@@ -10,6 +10,11 @@
 %{!?vpad_version: %global vpad_version 0.0.0-unknown}
 %{!?vpad_license: %global vpad_license MIT}
 %{!?vpad_cc: %global vpad_cc gcc}
+# Debug subpackages are created by the find-debuginfo brp hook, which is
+# a Red Hat toolchain (needs eu-strip from elfutils); hosts without it
+# fail the %install phase. Default them off so the spec builds on any
+# rpm host; opt in with `rpmbuild --with debuginfo`.
+%{!?_with_debuginfo: %global debug_package %{nil}}
 # Tarball name uses the original release version (may contain '-');
 # Version itself is sanitized by build-rpm.sh (no '-' allowed).
 %{!?vpad_dist_version: %global vpad_dist_version %{vpad_version}}
