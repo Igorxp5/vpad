@@ -303,11 +303,27 @@ kernel uinput documentation and the host checks noted below.
   after `UI_DEV_CREATE` (and disappears asynchronously after
   `UI_DEV_DESTROY`). Tooling must locate it by name (`EVIOCGNAME`), not
   by assuming an index.
+- Host check (2026-11-20, Fedora): the node is created first by
+  devtmpfs with the kernel's default permissions and only afterwards
+  does udevd apply the `input` group and mode `0660`. Opening the node
+  in the window between device registration and udev processing fails
+  with `EACCES` (verified: the daemon hit this on every pad it had
+  just created). A short bounded retry on `EACCES` after an add event
+  is therefore required for reliable binding.
 - An evdev client only observes injected events written after its
   `open()`; before that, button state reads as 0 via `EVIOCGKEY` and
   axis state reads from the `UI_ABS_SETUP` values. (Assumption from the
   evdev core; `tests/test_sink.c` opens the node before emitting and
   verifies the read-back wherever `/dev/uinput` is usable.)
+- Host check (2026-11-20, Fedora, kernel 7.3.3-200.fc44):
+  `UI_SET_KEYBIT`/`UI_SET_ABSBIT` do **not** imply the `EV_KEY`/`EV_ABS`
+  bits in the device evbit. A device created without
+  `UI_SET_EVBIT(EV_KEY)`/`UI_SET_EVBIT(EV_ABS)` registers fine but
+  reports an empty `EVIOCGBIT(0)` mask and empty key/abs bitmaps, so
+  capability-based classifiers see no joystick. Creation must set the
+  evbits explicitly (`src/virtual/sink_uinput.c` always did; the
+  `vpad-fake-source` test tool relied on implied evbits and was
+  fixed).
 - After `UI_DEV_DESTROY`, evdev fds opened for that device fail with
   `ENODEV`. (Assumption; verified by the gated `tests/test_sink.c`
   integration test.)
@@ -322,12 +338,24 @@ Used by `src/physical/source_evdev.c` and `src/physical/hotplug.c`. Sources:
 (evdev interface) description and the host checks noted below.
 
 - Identity and capabilities come from one open fd: `EVIOCGNAME`,
-  `EVIOCGID` (returns `struct input_id` bustype/vendor/product/version),
-  `EVIOCGPHYS`, `EVIOCGUNIQ` (both optional: absent strings are not an
-  error) and `EVIOCGBIT(type, size)` bitmaps per event type. On a
-  non-evdev fd all of these fail with `ENOTTY` (host check on
-  `/dev/null`, 2026-11-20), which is how "not an evdev device" is
-  detected.
+  `EVIOCGID` (fills `struct input_id` with bustype/vendor/product/
+  version), `EVIOCGPHYS`, `EVIOCGUNIQ` (both optional: absent strings
+  are not an error) and `EVIOCGBIT(type, size)` bitmaps per event
+  type. Success conventions matter (upstream `drivers/input/evdev.c`,
+  re-read 2026-11-20 and reproduced on the host): `EVIOCGID` and
+  `EVIOCGABS(code)` return **0**, not the size of the struct they
+  fill; `EVIOCGNAME/PHYS/UNIQ` return the string length; `EVIOCGBIT`
+  returns `min(BITS_TO_LONGS(type_MAX)*sizeof(long), size)` bytes —
+  e.g. 8 for `EV_ABS`/`EV_FF` even when a larger buffer is requested.
+  Failure must be tested with `< 0`; comparing a query's return value
+  against a struct/buffer size silently rejects real devices (this
+  exact bug made the daemon skip every physical source when the
+  uinput-gated integration tests first ran). On a non-evdev fd all of
+  these fail with `ENOTTY` (host check on `/dev/null`, 2026-11-20),
+  which is how "not an evdev device" is detected. Beware: a stale
+  `errno` from an earlier failed call can make such a false rejection
+  look like a different error (it showed `EACCES` while the real
+  cause was the return-value comparison).
 - `EVIOCSCLOCKID(CLOCK_MONOTONIC)` switches event timestamps to the
   monotonic clock; treat failure as non-fatal (debug), since the fd may
   not support it and the timestamp is not used for forwarding decisions.
@@ -393,14 +421,13 @@ Used by `src/virtual/identity.c`, `src/config/config.c` and `src/physical/mappin
   forward compatibility but never matches on the evdev-only path. This
   is a documented limitation, not an oversight; wiring a udev-backed
   identity source would lift it (future work).
-- Assumption (not kernel-documented, marked as such): the `EVIOCG*` /
+- Verified 2026-11-20 (previously an assumption): the `EVIOCG*` /
   `EVIOCGBIT` query ioctls succeed on an `O_RDONLY` evdev fd; only
-  `EVIOCGRAB` and writing events need more. The host's own
-  `/dev/input/event*` nodes are `root:input 0660` (§6.4) and this user
-  is not in `input`, so the assumption could not be checked against
-  foreign devices here; the gated CLI integration test (uinput-created
-  nodes owned by the test user) exercises exactly this read-only
-  discover path and verifies it.
+  `EVIOCGRAB` and writing events need more. Checked directly against
+  the host's `root:input 0660` `/dev/input/event*` nodes from a
+  process in the `input` group (`O_RDONLY` open + `EVIOCGNAME` +
+  `EVIOCGID` all succeeded). The gated CLI integration tests
+  (uinput-created nodes) exercise the same read-only discover path.
 - evdev string identity sources are optional per device: `EVIOCGPHYS`
   and `EVIOCGUNIQ` commonly return nothing for USB controllers and for
   uinput-created devices. Identity matching therefore treats an absent
@@ -602,12 +629,23 @@ ff-core effect semantics (`ff-core.c`, `evdev.c`):
   assigns the first free id below `ff_effects_max`; the id the
   application finally sees is whatever the owner echoes back in
   `UI_END_FF_UPLOAD`'s `effect.id`.
-- Uploading a type the device does not advertise: when the device
-  advertises `FF_RUMBLE`, `FF_CONSTANT`, sine `FF_PERIODIC` and
-  `FF_RAMP` are converted to `FF_RUMBLE` (`compat_effect`, 0x7fff-scale
-  magnitude scaled to 0xffff) before reaching userspace. Condition
-  effects (`FF_SPRING`, `FF_FRICTION`, `FF_DAMPER`, `FF_INERTIA`) and
-  other unadvertised types are rejected with `-ENOENT` in the kernel.
+- Uploading a type the device does not advertise is **rejected in the
+  kernel with `-EINVAL`** before reaching userspace: `input_ff_upload`
+  (`ff-core.c`) checks `test_bit(effect->type, dev->ffbit)` first and
+  only then calls `compat_effect`, whose sole conversion is
+  `FF_RUMBLE` -> sine `FF_PERIODIC` (used when the device advertises
+  `FF_PERIODIC` but not `FF_RUMBLE`; `input_ff_create` additionally
+  sets `FF_RUMBLE` in `dev->ffbit` when `FF_PERIODIC` is present).
+  `FF_CONSTANT`, `FF_RAMP` and condition effects are *not* converted
+  to rumble. Verified on this host (6.x Fedora kernel): an
+  `EVIOCSFF(FF_CONSTANT)` against a uinput pad advertising only
+  `FF_RUMBLE` fails with `EINVAL`. Consequence: a pad must advertise
+  every effect type it wants its userspace owner to translate, so the
+  virtual pads advertise `FF_RUMBLE` **and** `FF_CONSTANT` and the
+  bridge performs the constant -> rumble translation itself.
+  Condition effects (`FF_SPRING`, `FF_FRICTION`, `FF_DAMPER`,
+  `FF_INERTIA`) and other unadvertised types stay rejected: documented
+  behavior, not an error.
 - `EVIOCRMFF(id)` erases an effect; closing an evdev fd flushes every
   effect owned by that fd (`input_ff_flush`), generating erase requests
   to the owner. Writing `EV_FF { code = id, value = 1/0 }` to the
@@ -667,6 +705,26 @@ A system service can use `/etc/vpad/vpad.ini`; a user service should default to
 
 SteamOS/Steam Deck favors the user-service model because the root filesystem is
 immutable/verified and out-of-tree kernel modules are fragile.
+
+Platform facts confirmed on the development host (Fedora, systemd) and
+in upstream bug reports:
+
+- `/dev/uinput` is a `misc`-subsystem device
+  (`/sys/devices/virtual/misc/uinput`). `udevadm control
+  --reload-rules` only refreshes the loaded rule data; it never
+  changes an existing device node. `udevadm trigger
+  --subsystem-match=input` re-applies rules to gamepad nodes but not
+  to the uinput node; `udevadm trigger --sysname-match=uinput` (or a
+  full `udevadm trigger`) is required for the `vpad` group/`0660`
+  rule to reach `/dev/uinput` without a reboot or module reload.
+- New supplementary-group membership (`usermod -aG`) applies to new
+  login sessions; within an existing session `sg <group> -c '...'` or
+  `newgrp <group>` activates it without re-login. The systemd **user**
+  manager keeps the group list captured at login and
+  `systemctl --user daemon-reexec` does not refresh it (confirmed,
+  systemd bug on Ubuntu Launchpad #1811295, reproduces on systemd
+  249); only a fresh login or restarting `user@<uid>.service` updates
+  it.
 
 ## 11. Key risks
 

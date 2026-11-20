@@ -475,3 +475,61 @@ DSU/`uhid` protocol encoders.
   failed RPM build records its sub-check as skipped. Verification:
   `make test WERROR=1` green on the Fedora host and in an
   ubuntu:24.04 container (dpkg-deb and rpm paths exercised).
+- 2026-11-20 — **Install fix: udev retrigger reaches the uinput
+  node.** `make install`, the .deb `postinst` and the RPM `%post` only
+  ran `udevadm trigger --subsystem-match=input`; `/dev/uinput` is a
+  misc-subsystem device, so the `KERNEL=="uinput"` group/`0660` rule
+  was reloaded but never re-applied to the existing node, leaving it
+  `0600 root:root` after `sudo make install` and skipping the
+  uinput-gated tests. All three now also run `udevadm trigger
+  --sysname-match=uinput`, and a new CLI check greps the three scripts
+  for it (fail path: missing trigger). Docs: README gained the manual
+  retrigger command for installs made before the fix, and how to
+  activate new group membership without re-login (`sg vpad -c '...'`/
+  `newgrp vpad`); RESEARCH.md §10 records the misc-subsystem fact and
+  that `systemctl --user daemon-reexec` does not refresh group
+  membership (Launchpad #1811295), so the user service still wants a
+  fresh login. Verification: `make test WERROR=1`.
+- 2026-11-20 — **Hardware-gated suite green on a fully-permissioned
+  host.** With `/dev/uinput` group-writable and the `input` group
+  available, the previously skipped uinput/SDL integration tests ran
+  and exposed four real defects, all fixed:
+  1. *Kernel ioctl return contract.* `EVIOCGID` (and `EVIOCGABS`)
+     return 0 on success, not the struct size; `source_evdev.c`
+     required `== sizeof(struct input_id)`, so every probe failed with
+     a stale-errno "Permission denied". Probe and the `test_sink.c` /
+     `test_ff.c` expectations corrected (RESEARCH §6.4 records the
+     verified contracts and the stale-errno caveat).
+  2. *Pad FF capability set.* The pads advertised only `FF_RUMBLE`;
+     verified that ff-core rejects uploads of unadvertised effect
+     types with `-EINVAL` before userspace sees them (the only
+     `compat_effect` conversion is `FF_RUMBLE` from `FF_PERIODIC`), so
+     the bridge's constant → rumble translation was unreachable and
+     the round-trip test never saw a second effect. Product decision:
+     virtual pads now advertise `FF_RUMBLE` **and** `FF_CONSTANT`
+     (ARCHITECTURE §5.2/§5.5, RESEARCH §9 corrected).
+  3. *udev permission race.* devtmpfs creates the evdev node before
+     udevd applies `root:input 0660`; the daemon hit `EACCES` on every
+     node it had just created and its "retry on the next hotplug
+     event" never fired for static devices, so sources never bound.
+     Candidate opens now retry `EACCES` up to 4× 100 ms (bounded,
+     attach path only) and give up loudly; new CLI error-path tests
+     cover a permanently inaccessible node (daemon survives, exits 0).
+     ARCHITECTURE §8.5, RESEARCH §6.3.
+  4. *`vpad-fake-source` capability bug.* The tool never called
+     `UI_SET_EVBIT(EV_KEY/EV_ABS)`; on the host kernel
+     `UI_SET_KEYBIT`/`UI_SET_ABSBIT` do not imply the evbit bits, so
+     fake sources advertised no capabilities and were classified as
+     non-joysticks. Fixed; fact recorded in RESEARCH §6.3.
+  Also: the SDL3 probe now matches `--name` against the kernel evdev
+  name (`EVIOCGNAME` through SDL's device path; `list`/`info` show it
+  as `kname`) because SDL renames recognized pads ('vpad Slot 1'
+  appears as 'Xbox 360 Controller'), and the integration tests became
+  host-agnostic: extra slots, name-based needles, per-test `socket`
+  isolation (`socket = none`/explicit paths) and targeting the pad a
+  fake source actually bound to (parsed from the daemon log) so real
+  attached joysticks cannot steal slot 1 or the query socket.
+  Verification: `make test WERROR=1` → TOTAL ran=217 passed=216
+  skipped=1 failed=0 (the one skip is 'daemon without uinput access
+  exits 1', not constructible on a host where `/dev/uinput` is
+  writable).

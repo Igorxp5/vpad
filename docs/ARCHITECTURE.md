@@ -87,7 +87,9 @@ cannot find `sdl3`; in that case `make all`/`make test` still work and the
 probe-based tests report a skip (exit `77` convention). `make install`
 installs the binary, the example config, the udev rules, the systemd user
 unit and the sysusers group definition (§10.1); with an empty `DESTDIR`
-it also applies the group (`systemd-sysusers`) and reloads udev. The
+it also applies the group (`systemd-sysusers`), reloads the udev rules
+and retriggers them on the existing devices, including the
+`/dev/uinput` node (§10.1). The
 fallback
 classification rule `packaging/99-vpad.rules` is shipped in the repository
 and installed by `make install` (§10.1).
@@ -703,7 +705,10 @@ while preserving the Xbox 360 mapping. See `RESEARCH.md` §6.
   - `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`: `-32768..32767`;
   - `ABS_Z`, `ABS_RZ`: `0..255`;
   - `ABS_HAT0X`, `ABS_HAT0Y`: `-1..1`.
-- `EV_FF` with `FF_RUMBLE`.
+- `EV_FF` with `FF_RUMBLE` and `FF_CONSTANT`. The kernel rejects
+  uploads of unadvertised effect types with `-EINVAL` (RESEARCH §9),
+  so `FF_CONSTANT` is advertised to make the bridge's constant →
+  rumble translation reachable from applications.
 - `ff_effects_max` set to a reasonable limit (for example 16).
 - `UI_ABS_SETUP` for absinfo.
 - `EV_SYN` after every batch.
@@ -807,9 +812,10 @@ Control flow (single-threaded, inside the daemon's epoll loop):
 Translation and fallback rules (`ff_translate_effect`, pure):
 
 1. `FF_RUMBLE` passes through when the source supports it. This is the
-   common case: the pads advertise only `FF_RUMBLE`, and the kernel
-   ff-core already converts constant/periodic(sine)/ramp effects to
-   rumble before the upload reaches the daemon (`compat_effect`).
+   common case: applications rumbling through SDL upload `FF_RUMBLE`
+   directly. The pads advertise `FF_RUMBLE` and `FF_CONSTANT`; the
+   kernel does *not* pre-convert constant effects (RESEARCH §9), so
+   they reach the daemon and are translated here.
 2. Any magnitude-carrying effect degrades to `FF_RUMBLE` when the
    source supports it (0x7fff-scale peak magnitude, including envelope
    levels, scaled up to the 0xffff rumble scale; strong = weak).
@@ -974,6 +980,16 @@ Pinned down in the source/hotplug implementation (`src/physical/source_evdev.c`,
   `/dev/input` covers devices present before start; hotplug add/remove
   keeps the table current. `EPOLLHUP`/`EPOLLERR` or `-ENODEV` release
   the slot with a neutral emit.
+- Opening a candidate node retries briefly on `EACCES` only (4 attempts,
+  100 ms apart): the kernel creates the node with default permissions
+  and udev applies group/mode asynchronously afterwards (RESEARCH
+  §6.2), so an inaccessible node right after its add event is normally
+  transient; this is what makes freshly created uinput nodes (the
+  daemon's own pads, test fake sources) reliably openable. Other
+  `open()` errors are not retried in place; a permanent `EACCES` gets
+  a loud "giving up after N retries" warning and the daemon keeps
+  running. Attach handling is not the event hot path, so the bounded
+  sleep is acceptable.
 
 ### 8.6 Mapping profile implementation notes
 
@@ -1079,10 +1095,18 @@ SUBSYSTEM=="input", ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 - `/dev/uinput` is never made world-writable.
 
 A host `make install` (empty `DESTDIR`) runs `systemd-sysusers` for the
-shipped fragment and reloads udev automatically; staged installs
-(package builds) skip both so they never touch the build host. After
-any manual rule change: `udevadm control --reload-rules && udevadm
-trigger` and re-plug pads.
+shipped fragment, reloads the udev rules and retriggers both the input
+subsystem and the `/dev/uinput` node itself (`udevadm trigger
+--sysname-match=uinput`: uinput is a `misc`-subsystem device, so an
+input-only trigger never re-applies its group/`0660` rule to the
+existing node); staged installs (package builds) skip all of it so
+they never touch the build host. After any manual rule change:
+`udevadm control --reload-rules && udevadm trigger` and re-plug pads.
+Group membership added with `usermod` applies at the next login;
+`sg <group> -c '...'` / `newgrp <group>` activate it in the current
+session, but the systemd user manager keeps the login-time group list
+(`daemon-reexec` does not refresh it), so the user service needs a
+fresh login.
 
 ### 10.2 systemd
 
@@ -1122,7 +1146,8 @@ overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
 - `packaging/build-deb.sh VERSION` — `make install DESTDIR=…
   PREFIX=/usr` into a staging tree, then `dpkg-deb --build` (fallback:
   manual `debian-binary` + `control.tar.gz` + `data.tar.gz` via `ar`).
-  `postinst` runs `systemd-sysusers` and reloads udev rules; the MIT
+  `postinst` runs `systemd-sysusers`, reloads the udev rules and
+  retriggers the input subsystem plus the `/dev/uinput` node; the MIT
   `LICENSE` ships as `/usr/share/doc/vpad/copyright`. Inspecting the
   built `.deb` uses `dpkg-deb -c` (lines prefixed with mode/owner) or
   the uncompressed `dpkg-deb --fsys-tarfile` stream.
