@@ -525,6 +525,12 @@ persistence becomes necessary, add a small kernel module that only owns
 persistent virtual devices and accepts events from the daemon; keep policy and
 mapping in userspace.
 
+Update (2026-11-20, user-directed): persistence across daemon restarts is now a
+scheduled requirement (PLAN.md M5), so the sketched small kernel sink is the
+chosen shape for that milestone. It stays a narrow device-owning sink; policy,
+mapping and the FF bridge remain in userspace, and uinput remains the default
+backend.
+
 ### 7.4 uhid as a future option
 
 `/dev/uhid` lets userspace implement a HID transport driver. The kernel then

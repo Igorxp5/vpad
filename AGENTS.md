@@ -73,7 +73,10 @@ belongs to and what the next unfinished step is.
 - Implement against the current milestone in `docs/PLAN.md`; do not
   silently pull future-milestone work into the current change.
 - Do not add a kernel module. The architecture is userspace `uinput` unless the
-  user explicitly reopens that decision.
+  user explicitly reopens that decision. Reopened 2026-11-20 (user direction)
+  for exactly one exception: the M5 persistent virtual-device kernel sink
+  (`docs/PLAN.md` M5, `docs/RESEARCH.md` §7.3). No other kernel module work is
+  authorized.
 - Do not offset the virtual product ID; unique slot identity comes from name and
   version.
 - Do not edit Steam's undocumented configuration files.

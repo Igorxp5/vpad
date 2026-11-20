@@ -164,17 +164,62 @@ Tests:
 Manual matrix: Steam native, Proton, non-Steam emulator, SIAPI game; Cemu;
 PCSX2; SteamOS/Steam Deck user service.
 
-## M5 — Scale-out and advanced output (post-v1)
+## M5 — Multi-slot, policies, persistence and profile CLI (post-v1)
+
+Re-scoped 2026-11-20 (user direction): this milestone contains **only** the
+items below. The DSU server and the `uhid` output backend were dropped from
+M5 and moved to the backlog.
 
 - `slots = 4` with first-free binding across all slots.
-- `sticky` and `fixed` policies using the same `policy_ops` interface.
-- Optional DSU server for Cemu motion.
-- Optional `uhid` output backend for DS4/DualSense/Switch Pro identity, motion
-  and touchpads.
-- Optional persistence across daemon restarts via a small kernel sink.
+- `sticky` and `fixed` policies using the same `policy_ops` interface:
+  `auto_bind = sticky|fixed` becomes live at runtime, and `slot =` in
+  `[device "..."]` sections becomes effective (it is already parsed).
+- Persistence of the virtual pads across daemon restarts via a small
+  kernel sink. This **explicitly reopens** the "userspace `uinput` only"
+  decision (RESEARCH §7.3): the module only owns persistent virtual
+  devices and accepts events from the daemon; policy, mapping and the FF
+  bridge stay in userspace. Shipped as a sink backend behind `sink_ops`
+  with uinput as the default; the module is not required for normal
+  operation and its tests skip when it is unavailable.
+- Profile management CLI (subcommand names provisional, pinned during
+  implementation):
+  - `vpad attach <device-key> --profile <name>`: attach an existing
+    profile to a controller by writing/merging a `[device "..."]` section
+    in the user config (`§4.1` resolution; never writes `/etc`).
+  - `vpad map`: create a new profile interactively from a connected
+    controller and attach it: the CLI walks the virtual controls one by
+    one, **shows which control to map and asks the user to press a button
+    on the physical controller**, records the pressed evdev code (with
+    skip/`none` support), then writes the `[profile:...]` section and the
+    `[device "..."]` attach.
+- `docs/USAGE.md`: user-facing guide to vpad (install, permissions,
+  configuration, policies, and a walkthrough showcasing the CLI commands
+  above). `README.md` gains a pointer to `docs/USAGE.md` as the detailed
+  reference.
 
-Tests: policy reconnection identity, four-slot exhaustion, policy switching,
-DSU/`uhid` protocol encoders.
+Tests:
+
+- success: first-free across four slots; `sticky` reclaims the same slot
+  on reconnect; `fixed` pins the configured slot; policy selection per
+  config; `attach` produces config the daemon loads; the `map` wizard (fed
+  through a scriptable input seam over a fake source) writes a valid
+  profile and attach; the persistence sink keeps pads alive across a
+  daemon restart (gated: skips without the module).
+- error: four-slot exhaustion warns and ignores the extra source;
+  `fixed`/`sticky` conflict with an occupied slot; invalid `slot =`
+  range; `attach` with unknown profile or no matching controller fails
+  with a clear message; the wizard handles cancel, no-keypress timeout and
+  duplicate-code collisions; existing sections are not overwritten without
+  confirmation; persistence sink failure falls back to uinput with a
+  logged error.
+- docs: CLI tests assert `docs/USAGE.md` exists, documents every
+  subcommand and is linked from `README.md`.
+
+## Backlog (no milestone)
+
+- DSU server for Cemu motion.
+- `uhid` output backend for DS4/DualSense/Switch Pro identity, motion and
+  touchpads.
 
 ## Known risks to keep visible
 
@@ -183,7 +228,8 @@ DSU/`uhid` protocol encoders.
 2. `EVIOCGRAB` does not hide physical controllers from hidraw/hidapi.
 3. Cheap controllers may lack a stable unique identity.
 4. Virtual GUID collisions push Cemu back to enumeration order.
-5. Daemon restart briefly removes virtual pads.
+5. Daemon restart briefly removes virtual pads (closed by the M5
+   persistence sink).
 6. Plain `uinput` cannot provide motion or touchpads.
 
 ## Progress log
@@ -533,3 +579,20 @@ DSU/`uhid` protocol encoders.
   skipped=1 failed=0 (the one skip is 'daemon without uinput access
   exits 1', not constructible on a host where `/dev/uinput` is
   writable).
+- 2026-11-20 — **M5 re-scoped (user direction).** M5 now contains only:
+  `slots = 4` with first-free binding across all slots; `sticky` and
+  `fixed` policies on the existing `policy_ops` interface (making
+  `auto_bind = sticky|fixed` live and the already-parsed `slot =` device
+  key effective); persistence of virtual pads across daemon restarts via
+  a small kernel sink, as a `sink_ops` backend with uinput as the default
+  — this explicitly reopens the userspace-only rule per RESEARCH §7.3,
+  and the module stays optional for normal operation (AGENTS.md scope
+  discipline updated with the exception); a profile-management CLI
+  (`vpad attach` to bind an existing profile to a controller, `vpad map`
+  to interactively create a profile by walking the virtual controls and
+  asking the user to press buttons, then attach it) writing the user
+  config; and `docs/USAGE.md` as the user guide showcasing the CLI, with
+  `README.md` pointing to it. The DSU server and `uhid` backend were
+  removed from M5 and moved to a new Backlog section. Docs updated:
+  PLAN M5 + Backlog + risk 5, ARCHITECTURE §5.3/§6.2/§14, RESEARCH §7.3,
+  AGENTS.md scope discipline. No code changes.

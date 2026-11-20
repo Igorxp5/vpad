@@ -724,6 +724,9 @@ consumers apply their own. `ff_effects_max = 16`.
 - On physical disconnect, emit neutral state and keep the virtual pad.
 - Do not destroy/recreate individual pads during normal operation.
 - On daemon exit, destroy pads cleanly with `UI_DEV_DESTROY`.
+- Future work (M5, see PLAN.md): a small kernel-sink backend behind
+  `sink_ops` will keep the pads alive across daemon restarts; today every
+  backend destroys them at exit.
 
 ### 5.4 uinput implementation notes
 
@@ -867,13 +870,16 @@ Pinned in the binding implementation (`src/binding/slot.c`, `src/binding/policy.
 - The policy only selects and binds; emitting forwarded states is the
   daemon's job (`slot_emit_state`).
 
-### 6.2 Future policies
+### 6.2 Additional policies (M5)
+
+Scheduled in PLAN.md M5, on the same `policy_ops` interface:
 
 - `sticky`: remember identity → slot and reclaim it on reconnect.
-- `fixed`: `.ini` pins identity → slot.
-- `promote`: a newly connected controller becomes Slot 1.
+- `fixed`: `.ini` pins identity → slot (the `slot =` device key is
+  already parsed and warns as unused until then).
 
-All policies implement the same `policy_ops` interface.
+A `promote` policy (a newly connected controller becomes Slot 1) is not
+scheduled. All policies implement the same `policy_ops` interface.
 
 ## 7. Force feedback
 
@@ -1404,8 +1410,10 @@ plus a final `doctor: N problem(s), M note(s)` summary.
 
 ## 14. Future work
 
-- Sticky and fixed slot policies.
-- Multiple slots (four-player setups).
+Scheduled work lives in PLAN.md (Milestone 5: four slots, sticky/fixed
+policies, persistence across daemon restarts via a small kernel sink,
+the profile attach/map CLI and `docs/USAGE.md`). Not scheduled:
+
 - DSU server for Cemu motion.
 - `uhid` output backend for DS4/DualSense/Switch Pro identity, motion and
   touchpads.
@@ -1413,4 +1421,3 @@ plus a final `doctor: N problem(s), M note(s)` summary.
 - Control CLI/GUI (`vpad reload`, live editing); `vpad list`,
   `vpad discover` and `vpad doctor` exist, with live
   source-to-slot bindings served by the §4.6 query socket.
-- Persistent virtual devices across daemon restarts via a small kernel sink.
