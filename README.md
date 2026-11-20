@@ -56,7 +56,17 @@ sysusers file. `make uninstall` removes exactly those files; both honor
 `DESTDIR` and `PREFIX`.
 
 The daemon user must be in the `vpad` group (uinput access) and the
-`input` group (event nodes). Start the daemon per user with:
+`input` group (event nodes):
+
+```sh
+sudo usermod -aG vpad,input $USER   # then log out and back in
+```
+
+Note for Fedora/RHEL hosts: udev does not scan
+`/usr/local/lib/udev/rules.d`, so install with `sudo make install
+PREFIX=/usr` there, or copy `packaging/99-vpad.rules` to
+`/etc/udev/rules.d/` manually; otherwise the group access never takes
+effect. Start the daemon per user with:
 
 ```sh
 systemctl --user enable --now vpad.service
@@ -76,6 +86,46 @@ from the Actions tab with a version input (e.g. `1.0.0`): it runs the
 full test suite, builds the `.deb`, `.rpm` and source tarball, tags the
 repository `v<version>` and publishes a GitHub Release with the
 artifacts attached. See `docs/ARCHITECTURE.md` §10.3.
+
+## Running the full test suite
+
+The suite is deterministic and runs headless, but some tests are gated
+on tools and device access; when a gate is missing they report `SKIP`
+(exit `77`) instead of failing. To exercise everything, install the
+optional dependencies:
+
+```sh
+sudo dnf install libudev-devel SDL3-devel rpm-build dpkg    # Fedora
+sudo apt install libudev-dev libsdl3-dev rpm dpkg           # Debian/Ubuntu
+```
+
+- `libudev-devel`: compiles the udev hotplug backend (without it the
+  inotify fallback is built and the udev path is not tested);
+- `SDL3-devel`: builds the headless `vpad-sdl3-probe` used by the SDL3
+  verification tests;
+- `rpm-build` / `dpkg`: run the `.rpm` / `.deb` packaging build tests.
+
+16 tests drive real virtual gamepads through `/dev/uinput` and need a
+writable uinput node with the same group access the shipped packaging
+sets up:
+
+```sh
+sudo install -Dm644 packaging/vpad.sysusers /usr/lib/sysusers.d/vpad.conf
+sudo install -Dm644 packaging/99-vpad.rules /etc/udev/rules.d/99-vpad.rules
+sudo systemd-sysusers
+sudo udevadm control --reload-rules && sudo udevadm trigger
+sudo usermod -aG vpad,input $USER   # then log out and back in
+```
+
+Then run:
+
+```sh
+make test WERROR=1
+```
+
+With every dependency present the summary reports `skipped=0`. If
+tests still skip, `./build/bin/vpad doctor` pinpoints the missing
+permission.
 
 ## Usage
 
