@@ -121,10 +121,31 @@ fi
 # Runs only with a built probe, a vpad binary and a usable /dev/uinput;
 # otherwise it records a skip. The probe's own exit 77 (SDL environment
 # unavailable) is also recorded as a skip.
+# Hosts with a real joystick present: the daemon may bind it to the first
+# free slot, so tests use extra slots and target the pad a fake source
+# actually bound to (derived from the daemon log). socket = none keeps
+# test daemons off the shared default query socket.
+wait_bound_slot() {
+    # wait_bound_slot <daemon-log> <source-name> -> prints the slot number
+    wb_i=0
+    while [ "$wb_i" -lt 40 ]; do
+        wb_slot=$(sed -n \
+            "s/.*slot \\([0-9][0-9]*\\) bound to source '$2'.*/\\1/p" \
+            "$1" | head -1)
+        if [ -n "$wb_slot" ]; then
+            printf '%s\n' "$wb_slot"
+            return 0
+        fi
+        sleep 0.5
+        wb_i=$((wb_i + 1))
+    done
+    return 1
+}
+
 if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ]; then
     itmp=$(mktemp -d /tmp/opencode/vpad-probe-itest.XXXXXX 2>/dev/null || \
            mktemp -d /tmp/vpad-probe-itest.XXXXXX)
-    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    printf '[general]\nslots = 1\nsocket = none\n' > "$itmp/one.ini"
     HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
@@ -154,17 +175,19 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ] && \
    [ -n "$FAKE_SRC" ] && [ -x "$FAKE_SRC" ]; then
     itmp=$(mktemp -d /tmp/opencode/vpad-probe-m2.XXXXXX 2>/dev/null || \
            mktemp -d /tmp/vpad-probe-m2.XXXXXX)
-    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    printf '[general]\nslots = 4\nsocket = none\n' > "$itmp/one.ini"
     HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
     # Wait for the virtual pad to appear, then inject physical events.
     "$PROBE" assert --name "vpad Slot 1" --timeout 5 >/dev/null 2>&1
-    "$FAKE_SRC" --name "vpad ProbeSource" --duration 4 --press-at 1 \
+    "$FAKE_SRC" --name "vpad ProbeSource" --duration 6 --press-at 2 \
         >"$itmp/fake.log" 2>&1 &
     fake_pid=$!
+    wslot=$(wait_bound_slot "$itmp/daemon.log" "vpad ProbeSource")
+    [ -n "$wslot" ] || wslot=1
     sleep 0.3
-    "$PROBE" watch --name "vpad Slot 1" --duration 3 --expect-changes 4 \
+    "$PROBE" watch --name "vpad Slot $wslot" --duration 3 --expect-changes 4 \
         >"$itmp/watch.log" 2>&1
     rc=$?
     kill -TERM "$fake_pid" 2>/dev/null
@@ -192,7 +215,7 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -r /dev/uinput ] && [ -w /dev/uinput ] 
    [ -n "$FAKE_SRC" ] && [ -x "$FAKE_SRC" ]; then
     itmp=$(mktemp -d /tmp/opencode/vpad-probe-m4.XXXXXX 2>/dev/null || \
            mktemp -d /tmp/vpad-probe-m4.XXXXXX)
-    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    printf '[general]\nslots = 4\nsocket = none\n' > "$itmp/one.ini"
     HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
@@ -200,8 +223,9 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -r /dev/uinput ] && [ -w /dev/uinput ] 
     "$FAKE_SRC" --ff --name "vpad RumbleSource" --duration 6 --press-at 99 \
         >"$itmp/fake.log" 2>&1 &
     fake_pid=$!
-    sleep 1
-    "$PROBE" rumble --name "vpad Slot 1" --strong 30000 --weak 10000 \
+    rslot=$(wait_bound_slot "$itmp/daemon.log" "vpad RumbleSource")
+    [ -n "$rslot" ] || rslot=1
+    "$PROBE" rumble --name "vpad Slot $rslot" --strong 30000 --weak 10000 \
         --duration 300 >"$itmp/rumble.log" 2>&1
     rc=$?
     wait "$fake_pid" 2>/dev/null

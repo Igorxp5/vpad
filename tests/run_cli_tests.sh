@@ -158,7 +158,7 @@ check "inverted axis range fails" 1 "must be less than max" \
 
 cat > "$tmp/m3.ini" <<'EOF'
 [general]
-slots = 2
+slots = 4
 
 [profile:fakes]
 match = vidpid:1234:5678, name:vpad FakeSource *
@@ -360,7 +360,11 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
     skip "bridge maps uploads to the physical source and forwards plays" \
         "needs a readable+writable /dev/uinput and vpad-fake-source"
 else
-    printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m2.ini"
+    # slots = 4 and name-based needles: hosts with a real joystick present
+    # bind it to the first free slot, so the fake source may land in a
+    # later one. socket = none keeps test daemons off the shared default
+    # query socket.
+    printf '[general]\nslots = 4\nsocket = none\nlog_level = debug\n' > "$tmp/m2.ini"
 
     # Hotplug add -> classification -> first-free bind -> forwarding ->
     # device destroyed -> release + neutral emit.
@@ -370,7 +374,7 @@ else
     "$FAKE_SRC" --name "vpad FakeSource Test" --duration 4 --press-at 1 \
         >"$tmp/fake1.log" 2>&1 &
     fake1=$!
-    if wait_log "$tmp/m2a.log" "vpad FakeSource Test' bound to slot 1" 20; then
+    if wait_log "$tmp/m2a.log" "bound to source 'vpad FakeSource Test'" 20; then
         ok "daemon binds fake physical source"
     else
         bad "daemon binds fake physical source; log: $(cat "$tmp/m2a.log")"
@@ -382,7 +386,7 @@ else
     else
         bad "disconnect releases slot with neutral state; log: $(cat "$tmp/m2a.log")"
     fi
-    if grep -qF "'vpad Slot 1' bound" "$tmp/m2a.log"; then
+    if grep -qE "'vpad Slot [0-9]+' bound" "$tmp/m2a.log"; then
         bad "daemon must never bind its own virtual pad"
     else
         ok "daemon never binds its own virtual pads"
@@ -398,7 +402,7 @@ else
     "$FAKE_SRC" --name "vpad GrabTarget" --duration 8 --press-at 1 \
         >"$tmp/fake2.log" 2>&1 &
     fake2=$!
-    if ! wait_log "$tmp/m2b.log" "vpad GrabTarget' bound to slot 1" 20; then
+    if ! wait_log "$tmp/m2b.log" "bound to source 'vpad GrabTarget'" 20; then
         bad "daemon A must grab the fake source; log: $(cat "$tmp/m2b.log")"
     fi
     sleep 1
@@ -414,11 +418,11 @@ else
     kill -TERM "$m2c" 2>/dev/null
     wait "$m2c" 2>/dev/null
 
-    printf '[general]\nslots = 1\ngrab_failed = continue\n' > "$tmp/m2cont.ini"
+    printf '[general]\nslots = 4\nsocket = none\ngrab_failed = continue\n' > "$tmp/m2cont.ini"
     "$VPAD" --config "$tmp/m2cont.ini" >"$tmp/m2d.log" 2>&1 &
     m2d=$!
     if wait_log "$tmp/m2d.log" "continuing without exclusive access" 24 && \
-       grep -qF "vpad GrabTarget' bound to slot 1" "$tmp/m2d.log"; then
+       grep -qF "bound to source 'vpad GrabTarget'" "$tmp/m2d.log"; then
         ok "grab_failed=continue reads a contended device"
     else
         bad "grab_failed=continue reads a contended device; log: $(cat "$tmp/m2d.log")"
@@ -429,6 +433,29 @@ else
     kill -TERM "$m2b" 2>/dev/null
     wait "$m2b" 2>/dev/null
 
+    # Error path: a candidate node that stays inaccessible (a foreign
+    # root-only node; udev never applies permissions) must be retried
+    # briefly, then given up without taking the daemon down.
+    mkdir -p "$tmp/badnode"
+    : > "$tmp/badnode/event77"
+    chmod 000 "$tmp/badnode/event77"
+    printf '[general]\nslots = 1\nsocket = none\nlog_level = debug\n' > "$tmp/m2e.ini"
+    "$VPAD" --config "$tmp/m2e.ini" --input-dir "$tmp/badnode" >"$tmp/m2e.log" 2>&1 &
+    m2e=$!
+    if wait_log "$tmp/m2e.log" "giving up after 4 retries" 20 && \
+       grep -qF "retry 4/4" "$tmp/m2e.log"; then
+        ok "an inaccessible candidate node is retried and given up cleanly"
+    else
+        bad "an inaccessible candidate node is retried and given up cleanly; log: $(cat "$tmp/m2e.log")"
+    fi
+    kill -TERM "$m2e" 2>/dev/null
+    if wait "$m2e" 2>/dev/null && grep -qF "exiting with 0" "$tmp/m2e.log"; then
+        ok "the daemon survives an inaccessible candidate node"
+    else
+        bad "the daemon survives an inaccessible candidate node; log: $(cat "$tmp/m2e.log")"
+    fi
+    chmod 600 "$tmp/badnode/event77"
+
     # --- profile selection, discover and list ----------------------------------
     # A stale socket file at the requested path must be reclaimed.
     touch "$tmp/m3d.sock"
@@ -437,11 +464,11 @@ else
         >"$tmp/m3a.log" 2>&1 &
     m3a=$!
     sleep 0.5
-    "$FAKE_SRC" --name "vpad FakeSource Prof" --duration 6 --press-at 2 \
+    "$FAKE_SRC" --name "vpad FakeSource Prof" --duration 10 --press-at 2 \
         >"$tmp/fake3.log" 2>&1 &
     fake3=$!
     if wait_log "$tmp/m3a.log" \
-        "bound to slot 1 (profile 'fakes': device section override)" 20; then
+        "(profile 'fakes': device section override)" 20; then
         ok "device-section profile override is applied at bind time"
     else
         bad "device-section profile override is applied at bind time; log: $(cat "$tmp/m3a.log")"
@@ -502,7 +529,7 @@ else
     fi
 
     # auto without any configured profile falls back to built-in generic.
-    if grep -qF "bound to slot 1 (profile 'generic'" "$tmp/m2a.log"; then
+    if grep -qE "vpad FakeSource Test.*bound to slot [0-9]+ \(profile 'generic'" "$tmp/m2a.log"; then
         ok "auto with no matching profile falls back to built-in generic"
     else
         bad "auto with no matching profile falls back to built-in generic; log: $(cat "$tmp/m2a.log")"
@@ -513,17 +540,21 @@ else
     # kernel request (the hazard: an unanswered upload blocks the app
     # for 30 s) -> translates it -> EVIOCSFF on the fake source, which
     # services it and logs it. Plays are forwarded as EV_FF events.
-    printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m4.ini"
+    printf '[general]\nslots = 4\nsocket = none\nlog_level = debug\n' > "$tmp/m4.ini"
     "$VPAD" --config "$tmp/m4.ini" >"$tmp/m4a.log" 2>&1 &
     m4a=$!
     sleep 0.5
     "$FAKE_SRC" --ff --name "vpad FFSource" --duration 10 --press-at 99 \
         >"$tmp/fakeff.log" 2>&1 &
     fakeff=$!
-    if ! wait_log "$tmp/m4a.log" "vpad FFSource' bound to slot 1" 20; then
+    if ! wait_log "$tmp/m4a.log" "bound to source 'vpad FFSource'" 20; then
         bad "FF chain needs the fake source bound; log: $(cat "$tmp/m4a.log")"
     fi
-    if "$FAKE_SRC" --send-ff "vpad Slot 1" >"$tmp/sendff.log" 2>&1; then
+    # The fake source may not land in slot 1 on hosts with a real joystick
+    # already bound: target the pad it actually bound to.
+    ffslot=$(sed -n "s/.*slot \\([0-9][0-9]*\\) bound to source 'vpad FFSource'.*/\\1/p" \
+        "$tmp/m4a.log" | head -1)
+    if "$FAKE_SRC" --send-ff "vpad Slot $ffslot" >"$tmp/sendff.log" 2>&1; then
         ok "FF uploads from an app are answered through the bridge"
     else
         bad "FF uploads from an app are answered through the bridge; out: $(cat "$tmp/sendff.log") log: $(cat "$tmp/m4a.log")"
@@ -537,7 +568,8 @@ else
     wait "$fakeff" 2>/dev/null
     wait "$m4a" 2>/dev/null
     # Constant + rumble both arrive at the source as FF_RUMBLE uploads
-    # (ff-core converts constant before us; spring never left the kernel).
+    # (the pad advertises FF_CONSTANT and the bridge converts it; spring
+    # never left the kernel).
     if grep -qF "ff-stats uploads=2" "$tmp/fakeff.log"; then
         ok "bridge uploaded exactly the two representable effects"
     else
@@ -628,6 +660,26 @@ else
         "needs the repo dir and make"
     skip "make uninstall removes exactly what make install wrote" \
         "needs the repo dir and make"
+fi
+
+# --- udev retrigger covers the uinput node --------------------------------------
+# /dev/uinput is a misc-subsystem device, so an input-only trigger never applies
+# the 'vpad' group/0660 rule to it; install and package scripts must also
+# retrigger the uinput node itself.
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/Makefile" ] && \
+   [ -r "$REPO_DIR/packaging/vpad.spec" ] && [ -r "$REPO_DIR/packaging/build-deb.sh" ]; then
+    trig_ok=1
+    grep -qF "udevadm trigger --sysname-match=uinput" "$REPO_DIR/Makefile" || trig_ok=0
+    grep -qF "udevadm trigger --sysname-match=uinput" "$REPO_DIR/packaging/vpad.spec" || trig_ok=0
+    grep -qF "udevadm trigger --sysname-match=uinput" "$REPO_DIR/packaging/build-deb.sh" || trig_ok=0
+    if [ "$trig_ok" -eq 1 ]; then
+        ok "install and package scripts retrigger the uinput node"
+    else
+        bad "install or package scripts miss 'udevadm trigger --sysname-match=uinput'"
+    fi
+else
+    skip "install and package scripts retrigger the uinput node" \
+        "needs the repo dir, Makefile and packaging scripts"
 fi
 
 # --- path precedence -----------------------------------------------------------

@@ -24,10 +24,15 @@
 #include <SDL3/SDL.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <linux/input.h>
 
 #define EXIT_PASS 0
 #define EXIT_ASSERT 1
@@ -41,6 +46,11 @@
 struct gamepad_record {
     SDL_JoystickID id;   /* SDL3's gamepad ids are SDL_JoystickID */
     char name[128];
+    /* Kernel (evdev) name read via EVIOCGNAME from SDL's device path:
+     * SDL renames recognized pads (a 045e:028e uinput pad appears as
+     * "Xbox 360 Controller"), so name filters match either name
+     * (docs/RESEARCH.md §6). */
+    char kname[128];
     char guid[GUID_STR_MAX];
     uint16_t vid;
     uint16_t pid;
@@ -129,25 +139,29 @@ static void json_escape(const char *src, char *dst, size_t dst_size)
 static void print_record_text(const struct gamepad_record *r, FILE *out)
 {
     fprintf(out,
-            "id=%" PRId32 " name=\"%s\" guid=%s vid=0x%04x pid=0x%04x "
-            "version=0x%04x type=%s guid_index=%u mapping=%s path=\"%s\"\n",
-            r->id, r->name, r->guid, r->vid, r->pid, r->version, r->type,
-            r->guid_index, r->has_mapping ? "yes" : "no", r->path);
+            "id=%" PRId32 " name=\"%s\" kname=\"%s\" guid=%s vid=0x%04x "
+            "pid=0x%04x version=0x%04x type=%s guid_index=%u mapping=%s "
+            "path=\"%s\"\n",
+            r->id, r->name, r->kname, r->guid, r->vid, r->pid, r->version,
+            r->type, r->guid_index, r->has_mapping ? "yes" : "no", r->path);
 }
 
 static void print_record_json(const struct gamepad_record *r, FILE *out,
                               bool comma)
 {
     char esc_name[512], esc_guid[GUID_STR_MAX * 2], esc_path[1024];
+    char esc_kname[512];
     json_escape(r->name, esc_name, sizeof(esc_name));
+    json_escape(r->kname, esc_kname, sizeof(esc_kname));
     json_escape(r->guid, esc_guid, sizeof(esc_guid));
     json_escape(r->path, esc_path, sizeof(esc_path));
     fprintf(out,
-            "%s    {\"id\": %" PRId32 ", \"name\": \"%s\", \"guid\": \"%s\","
+            "%s    {\"id\": %" PRId32 ", \"name\": \"%s\", \"kname\": \"%s\","
+            " \"guid\": \"%s\","
             " \"vid\": %u, \"pid\": %u, \"version\": %u,"
             " \"type\": \"%s\", \"guid_index\": %u, \"mapping\": %s,"
             " \"path\": \"%s\"}",
-            comma ? ",\n" : "", r->id, esc_name, esc_guid,
+            comma ? ",\n" : "", r->id, esc_name, esc_kname, esc_guid,
             (unsigned)r->vid, (unsigned)r->pid, (unsigned)r->version, r->type,
             r->guid_index, r->has_mapping ? "true" : "false", esc_path);
 }
@@ -191,6 +205,18 @@ static int enumerate(struct gamepad_record *recs, char *sdl_error,
         const char *path = SDL_GetGamepadPathForID(ids[i]);
         snprintf(r->path, sizeof(r->path), "%s", path != NULL ? path : "");
 
+        /* Kernel-side name: SDL renames devices of recognized types,
+         * but the evdev node keeps the daemon's own name. */
+        if (r->path[0] != '\0') {
+            int fd = open(r->path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0) {
+                if (ioctl(fd, EVIOCGNAME(sizeof(r->kname)), r->kname) < 0) {
+                    r->kname[0] = '\0';
+                }
+                close(fd);
+            }
+        }
+
         char *mapping = SDL_GetGamepadMappingForID(ids[i]);
         r->has_mapping = mapping != NULL;
         if (mapping != NULL) {
@@ -229,11 +255,13 @@ static void print_list(const struct gamepad_record *recs, int n, bool json,
     }
 }
 
-/* Does a record satisfy the identity part of the filter? */
+/* Does a record satisfy the identity part of the filter? The name filter
+ * matches SDL's (possibly renamed) name or the kernel evdev name. */
 static bool record_matches(const struct gamepad_record *r,
                            const struct assert_filter *f)
 {
-    if (f->name != NULL && strcmp(r->name, f->name) != 0) {
+    if (f->name != NULL && strcmp(r->name, f->name) != 0 &&
+        strcmp(r->kname, f->name) != 0) {
         return false;
     }
     if (f->guid != NULL && SDL_strcasecmp(r->guid, f->guid) != 0) {
@@ -354,7 +382,8 @@ static int cmd_info(const char *name, bool has_index, uint32_t index,
         }
     } else {
         for (int i = 0; i < n; i++) {
-            if (strcmp(recs[i].name, name) == 0) {
+            if (strcmp(recs[i].name, name) == 0 ||
+                strcmp(recs[i].kname, name) == 0) {
                 found = &recs[i];
                 break;
             }
@@ -428,7 +457,8 @@ static int cmd_watch(const char *name, uint32_t duration_s,
     const struct gamepad_record *target = NULL;
     if (name != NULL) {
         for (int i = 0; i < n; i++) {
-            if (strcmp(recs[i].name, name) == 0) {
+            if (strcmp(recs[i].name, name) == 0 ||
+                strcmp(recs[i].kname, name) == 0) {
                 target = &recs[i];
                 break;
             }
@@ -540,6 +570,25 @@ static int cmd_watch(const char *name, uint32_t duration_s,
  * serviced would block SDL here forever, so this is the automated
  * stand-in for "the game vibrates". */
 
+/* Kernel evdev name for an open joystick's path ('' when unavailable):
+ * SDL renames recognized pads, so --name must also match this. */
+static void joystick_kname(SDL_Joystick *j, char *out, size_t out_size)
+{
+    out[0] = '\0';
+    const char *path = SDL_GetJoystickPath(j);
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    if (ioctl(fd, EVIOCGNAME(out_size), out) < 0) {
+        out[0] = '\0';
+    }
+    close(fd);
+}
+
 static int cmd_rumble(const char *name, bool has_index, uint32_t index,
                       uint32_t strong, uint32_t weak, uint32_t duration_ms,
                       bool json)
@@ -562,7 +611,13 @@ static int cmd_rumble(const char *name, bool has_index, uint32_t index,
             continue;
         }
         const char *jname = SDL_GetJoystickName(j);
-        if (!has_index && jname != NULL && strcmp(jname, name) != 0) {
+        bool name_ok = (jname != NULL && strcmp(jname, name) == 0);
+        char kname[128];
+        if (!has_index && !name_ok) {
+            joystick_kname(j, kname, sizeof(kname));
+            name_ok = (kname[0] != '\0' && strcmp(kname, name) == 0);
+        }
+        if (!has_index && !name_ok) {
             SDL_CloseJoystick(j);
             continue;
         }
