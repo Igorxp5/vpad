@@ -1,0 +1,41 @@
+# CI: run the full test suite on every push.
+#
+# Only the last commit of a push stream is verified:
+#   * GitHub creates one workflow run per pushed commit; the job-level
+#     `if:` compares the run's commit (github.sha) with the push
+#     payload's head commit (github.event.head_commit.id) and skips the
+#     run immediately when it is not the tip of the push.
+#   * The concurrency group cancels a superseded in-progress run when a
+#     newer push lands on the same branch.
+#
+# Tag pushes are ignored (the manual Release workflow already runs the
+# test suite for the tagged version).
+#
+# Toolchain: the Makefile guard requires GCC >= 12; ubuntu-latest ships
+# a new enough GCC. SDL3 is absent on the runner, so probe-based tests
+# skip with exit 77 (same as locally without SDL3).
+
+name: CI
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.ref_type == 'branch' && github.sha == github.event.head_commit.id
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
+      - name: Full test suite
+        run: make test WERROR=1
