@@ -19,7 +19,8 @@
 #   VERSION     release version; read from the VERSION file unless
 #               overridden (command line or environment). Injected into
 #               the binary as -DVPAD_VERSION.
-#   BUILD       build directory (default: build)
+#   BUILD       build directory (default: build); objects land in
+#               $(BUILD)/objects, binaries in $(BUILD)/bin
 #
 # Flags:
 #   WERROR=1   add -Werror (CI uses: make test WERROR=1)
@@ -64,6 +65,13 @@ VERSION ?= $(if $(VERSION_FILE),$(VERSION_FILE),0.0.0-unknown)
 
 BUILD ?= build
 
+# Output layout: objects (with .d dependency files) under
+# $(BUILD)/objects, all binaries under $(BUILD)/bin. Packaging scripts
+# point BUILD at a dedicated directory (e.g. build/pkg-deb) and follow
+# the same layout.
+OBJDIR := $(BUILD)/objects
+BINDIR := $(BUILD)/bin
+
 # ---------------------------------------------------------------------------
 # Toolchain guard: $(CC) must be GCC with major version >= 12.
 # Checked at parse time for every goal except a pure `clean`.
@@ -92,15 +100,15 @@ endif
 # Sources
 # ---------------------------------------------------------------------------
 SRC      := $(wildcard src/*/*.c)
-OBJ      := $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))
-MAIN_OBJ := $(BUILD)/core/main.o
+OBJ      := $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
+MAIN_OBJ := $(OBJDIR)/core/main.o
 LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
 
 TEST_SRC := $(wildcard tests/*.c)
-TEST_OBJ := $(patsubst tests/%.c,$(BUILD)/tests/%.o,$(TEST_SRC))
+TEST_OBJ := $(patsubst tests/%.c,$(OBJDIR)/tests/%.o,$(TEST_SRC))
 
-PROBE    := $(BUILD)/vpad-sdl3-probe
-FAKE_SRC := $(BUILD)/vpad-fake-source
+PROBE    := $(BINDIR)/vpad-sdl3-probe
+FAKE_BIN := $(BINDIR)/vpad-fake-source
 
 # SDL3 is optional: it is only needed by the headless probe test tool.
 PKG_CONFIG := pkg-config
@@ -121,41 +129,43 @@ endif
 # ---------------------------------------------------------------------------
 .PHONY: all test check clean install uninstall probe fake-source package dist
 
-all: $(BUILD)/vpad
+all: $(BINDIR)/vpad
 
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/tests:
-	mkdir -p $(BUILD)/tests
-
-$(BUILD)/%.o: src/%.c | $(BUILD)
+$(OBJDIR)/%.o: src/%.c | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
 
-$(BUILD)/tests/%.o: tests/%.c | $(BUILD)/tests
+$(OBJDIR)/tests/%.o: tests/%.c | $(BUILD)
+	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
 
-$(BUILD)/vpad: $(OBJ)
+$(BINDIR)/vpad: $(OBJ)
+	@mkdir -p $(BINDIR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-$(BUILD)/vpad-tests: $(LIB_OBJ) $(TEST_OBJ)
+$(BINDIR)/vpad-tests: $(LIB_OBJ) $(TEST_OBJ)
+	@mkdir -p $(BINDIR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
 # Headless fake physical gamepad used by the gated integration tests.
 # Creates a joystick-class uinput device ("vpad FakeSource ..."), presses
 # a few controls and destroys it again. No SDL needed.
-fake-source: $(FAKE_SRC)
+fake-source: $(FAKE_BIN)
 
-$(FAKE_SRC): tests/tools/vpad-fake-source.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(LDFLAGS) $(LDLIBS)
+$(FAKE_BIN): tests/tools/vpad-fake-source.c | $(BUILD)
+	@mkdir -p $(BINDIR)
+	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 # Headless SDL3 probe used by the test suite. Requires system SDL3 via
 # pkg-config; fails early with a clear message when SDL3 is absent.
 probe:
 ifeq ($(SDL3_FOUND),yes)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $(PROBE) tests/tools/vpad-sdl3-probe.c \
-		$(SDL3_CFLAGS) $(SDL3_LIBS)
+	@mkdir -p $(BINDIR)
+	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -o $(PROBE) \
+		tests/tools/vpad-sdl3-probe.c $(SDL3_CFLAGS) $(SDL3_LIBS)
 else
 	@echo "error: pkg-config cannot find the 'sdl3' package." >&2
 	@echo "error: install the SDL3 development files (e.g. 'SDL3-devel' or" >&2
@@ -163,14 +173,14 @@ else
 	@exit 1
 endif
 
-test: $(BUILD)/vpad $(BUILD)/vpad-tests $(FAKE_SRC)
+test: $(BINDIR)/vpad $(BINDIR)/vpad-tests $(FAKE_BIN)
 ifeq ($(SDL3_FOUND),yes)
 	$(MAKE) probe
 endif
-	VPAD_BIN="$(CURDIR)/$(BUILD)/vpad" \
-	VPAD_TESTS_BIN="$(CURDIR)/$(BUILD)/vpad-tests" \
+	VPAD_BIN="$(CURDIR)/$(BINDIR)/vpad" \
+	VPAD_TESTS_BIN="$(CURDIR)/$(BINDIR)/vpad-tests" \
 	VPAD_PROBE_BIN="$(CURDIR)/$(PROBE)" \
-	VPAD_FAKE_SOURCE_BIN="$(CURDIR)/$(FAKE_SRC)" \
+	VPAD_FAKE_SOURCE_BIN="$(CURDIR)/$(FAKE_BIN)" \
 	VPAD_REPO_DIR="$(CURDIR)" \
 	sh tests/run_tests.sh
 
@@ -180,7 +190,7 @@ check: test
 # service + sysusers group definition. DESTDIR-aware for distro-style
 # staging; `make uninstall` removes exactly what `make install` writes.
 install: all
-	install -Dm755 $(BUILD)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
+	install -Dm755 $(BINDIR)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
 	install -Dm644 packaging/vpad.ini.example \
 		$(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
 	install -Dm644 packaging/99-vpad.rules \

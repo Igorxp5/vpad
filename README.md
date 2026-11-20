@@ -20,7 +20,7 @@ Requires GNU `make` and **GCC 12 or newer** (the build fails early
 otherwise).
 
 ```sh
-make                 # builds build/vpad
+make                 # builds build/bin/vpad
 make test WERROR=1   # full test suite (CI equivalent)
 make probe           # headless SDL3 probe; needs system SDL3 via pkg-config
 ```
@@ -64,12 +64,12 @@ artifacts attached. See `docs/ARCHITECTURE.md` §10.3.
 ## Usage
 
 ```sh
-./build/vpad                           # run the daemon (slots from config)
-./build/vpad --once                    # create pads, emit neutral, exit 0
-./build/vpad --check-config            # validate and print config
-./build/vpad discover                  # probe devices + chosen profiles
-./build/vpad list                      # slots, live pads, live bindings
-./build/vpad doctor                    # environment health check
+./build/bin/vpad                           # run the daemon (slots from config)
+./build/bin/vpad --once                    # create pads, emit neutral, exit 0
+./build/bin/vpad --check-config            # validate and print config
+./build/bin/vpad discover                  # probe devices + chosen profiles
+./build/bin/vpad list                      # slots, live pads, live bindings
+./build/bin/vpad doctor                    # environment health check
 ```
 
 `vpad doctor` checks uinput access, event-node permissions, Steam Input

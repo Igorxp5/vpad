@@ -90,6 +90,13 @@ unit and the sysusers group definition (§10.1). The fallback
 classification rule `packaging/99-vpad.rules` is shipped in the repository
 and installed by `make install` (§10.1).
 
+Build outputs follow a fixed layout under `$(BUILD)` (`BUILD ?= build`):
+object files and their `.d` dependency files under `$(BUILD)/objects/`
+(mirroring the `src/` and `tests/` trees, e.g. `build/objects/core/log.o`),
+and all binaries under `$(BUILD)/bin/` (`vpad`, `vpad-tests`,
+`vpad-sdl3-probe`, `vpad-fake-source`). Packaging scripts point `BUILD`
+at a dedicated directory and follow the same layout.
+
 ### 2.4 Source layout
 
 ```text

@@ -2,7 +2,7 @@
 # run_tests.sh - vpad test harness entry point (invoked by `make test`).
 #
 # Components:
-#   1. unit tests          (build/vpad-tests)
+#   1. unit tests          (build/bin/vpad-tests)
 #   2. CLI integration     (tests/run_cli_tests.sh)
 #   3. SDL3 probe tests    (tests/run_probe_tests.sh; skips with exit 77
 #                           when the probe binary was not built because
