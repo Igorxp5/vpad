@@ -108,8 +108,11 @@ int source_evdev_probe_fd(int fd, struct evdev_probe *out)
 
     struct input_id id;
     memset(&id, 0, sizeof(id));
-    if (ioctl(fd, EVIOCGID, &id) != (int)sizeof(id)) {
-        int err = errno ? errno : EIO;
+    /* The kernel's evdev answers EVIOCGID with 0 on success, not
+     * sizeof(struct input_id); the buffer is filled via copy_to_user
+     * (docs/RESEARCH.md §6.4, verified against evdev.c). */
+    if (ioctl(fd, EVIOCGID, &id) < 0) {
+        int err = errno;
         log_debug("EVIOCGID on fd %d failed: %s", fd, strerror(err));
         return -err;
     }

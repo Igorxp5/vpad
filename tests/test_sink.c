@@ -154,10 +154,14 @@ static int test_sink_uinput_integration(void)
              "(udev may be unavailable)");
     }
 
-    /* Identity (docs/ARCHITECTURE.md §5.1). */
+    /* Identity (docs/ARCHITECTURE.md §5.1). The query ioctls' success
+     * returns are kernel-specific (EVIOCGID and EVIOCGABS return 0;
+     * EVIOCGBIT returns a possibly clamped byte count), so check for
+     * failure with < 0 and assert on the fetched values
+     * (docs/RESEARCH.md §6.4). */
     struct input_id id;
     memset(&id, 0, sizeof(id));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGID, &id), (int)sizeof(id));
+    EXPECT(ioctl(ev_fd, EVIOCGID, &id) >= 0);
     EXPECT_EQ_INT(id.bustype, BUS_USB);
     EXPECT_EQ_INT(id.vendor, 0x045e);
     EXPECT_EQ_INT(id.product, 0x028e);
@@ -171,8 +175,7 @@ static int test_sink_uinput_integration(void)
     /* Capability bitmaps (docs/ARCHITECTURE.md §5.2). */
     unsigned char key_bits[64];
     memset(key_bits, 0, sizeof(key_bits));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits),
-                  (int)sizeof(key_bits));
+    EXPECT(ioctl(ev_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) >= 0);
     static const unsigned int want_keys[] = {
         BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR,
         BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL, BTN_THUMBR,
@@ -183,8 +186,7 @@ static int test_sink_uinput_integration(void)
 
     unsigned char abs_bits[64];
     memset(abs_bits, 0, sizeof(abs_bits));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits),
-                  (int)sizeof(abs_bits));
+    EXPECT(ioctl(ev_fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) >= 0);
     static const unsigned int want_abs[] = {
         ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y,
     };
@@ -194,28 +196,26 @@ static int test_sink_uinput_integration(void)
 
     unsigned char ev_bits[8];
     memset(ev_bits, 0, sizeof(ev_bits));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits),
-                  (int)sizeof(ev_bits));
+    EXPECT(ioctl(ev_fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) >= 0);
     EXPECT(bits_test(ev_bits, EV_KEY));
     EXPECT(bits_test(ev_bits, EV_ABS));
     EXPECT(bits_test(ev_bits, EV_FF));
 
     unsigned char ff_bits[16];
     memset(ff_bits, 0, sizeof(ff_bits));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGBIT(EV_FF, sizeof(ff_bits)), ff_bits),
-                  (int)sizeof(ff_bits));
+    EXPECT(ioctl(ev_fd, EVIOCGBIT(EV_FF, sizeof(ff_bits)), ff_bits) >= 0);
     EXPECT(bits_test(ff_bits, FF_RUMBLE));
 
     /* Axis metadata via UI_ABS_SETUP. */
     struct input_absinfo ai;
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGABS(ABS_X), &ai), (int)sizeof(ai));
+    EXPECT(ioctl(ev_fd, EVIOCGABS(ABS_X), &ai) >= 0);
     EXPECT_EQ_INT(ai.minimum, -32768);
     EXPECT_EQ_INT(ai.maximum, 32767);
     EXPECT_EQ_INT(ai.resolution, 1);
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGABS(ABS_Z), &ai), (int)sizeof(ai));
+    EXPECT(ioctl(ev_fd, EVIOCGABS(ABS_Z), &ai) >= 0);
     EXPECT_EQ_INT(ai.minimum, 0);
     EXPECT_EQ_INT(ai.maximum, 255);
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGABS(ABS_HAT0X), &ai), (int)sizeof(ai));
+    EXPECT(ioctl(ev_fd, EVIOCGABS(ABS_HAT0X), &ai) >= 0);
     EXPECT_EQ_INT(ai.minimum, -1);
     EXPECT_EQ_INT(ai.maximum, 1);
 
