@@ -602,9 +602,10 @@ if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
         >"$tmp/install.log" 2>&1 && \
        [ -x "$stage/usr/local/bin/vpad" ] && \
        [ -r "$stage/usr/local/etc/vpad/vpad.ini.example" ] && \
-       [ -r "$stage/usr/local/lib/udev/rules.d/99-vpad.rules" ] && \
+       [ -r "$stage/etc/udev/rules.d/99-vpad.rules" ] && \
        [ -r "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
-       [ -r "$stage/usr/local/lib/sysusers.d/vpad.conf" ]; then
+       [ -r "$stage/etc/sysusers.d/vpad.conf" ] && \
+       grep -q "skipping systemd-sysusers" "$tmp/install.log"; then
         ok "make install stages binary, config, udev rule, unit and sysusers"
         inst_ok=1
     else
@@ -615,9 +616,9 @@ if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
         >/dev/null 2>&1 && \
        [ ! -e "$stage/usr/local/bin/vpad" ] && \
        [ ! -e "$stage/usr/local/etc/vpad/vpad.ini.example" ] && \
-       [ ! -e "$stage/usr/local/lib/udev/rules.d/99-vpad.rules" ] && \
+       [ ! -e "$stage/etc/udev/rules.d/99-vpad.rules" ] && \
        [ ! -e "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
-       [ ! -e "$stage/usr/local/lib/sysusers.d/vpad.conf" ]; then
+       [ ! -e "$stage/etc/sysusers.d/vpad.conf" ]; then
         ok "make uninstall removes exactly what make install wrote"
     else
         bad "make uninstall removes exactly what make install wrote"

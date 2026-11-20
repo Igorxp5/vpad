@@ -44,29 +44,30 @@ automatically.
 ### From source
 
 ```sh
-sudo make install                  # PREFIX=/usr/local by default
-sudo systemd-sysusers              # creates the 'vpad' group
-sudo udevadm control --reload-rules && sudo udevadm trigger
+sudo make install                       # does the full system setup
+sudo usermod -aG vpad,input $USER       # then log out and back in
 ```
 
-`make install` stages the binary, the example config, the udev rule
-(`99-vpad.rules`: `vpad`-group access to `/dev/uinput` plus the pad
-classification fallback), the systemd user unit (`vpad.service`) and the
-sysusers file. `make uninstall` removes exactly those files; both honor
-`DESTDIR` and `PREFIX`.
+One `sudo make install` stages the binary, the example config, the udev
+rule (`99-vpad.rules`: `vpad`-group access to `/dev/uinput` plus the
+pad classification fallback), the systemd user unit (`vpad.service`)
+and the sysusers file; it then creates the `vpad` group
+(`systemd-sysusers`) and reloads the udev rules. `make uninstall`
+removes exactly those files and reloads udev again; both honor
+`DESTDIR` and `PREFIX`. Staged installs (`DESTDIR=...`, used by the
+packaging scripts) skip the sysusers/udev steps so they never touch
+the build host.
 
-The daemon user must be in the `vpad` group (uinput access) and the
-`input` group (event nodes):
+**Why installation needs sudo:** it writes into system directories,
+installs a udev rule and a sysusers group definition, creates the
+`vpad` group and reloads the udev daemon — all privileged system
+configuration. The daemon itself never needs root: it runs as a
+systemd **user** service and gets device access through group
+membership (`vpad` for uinput, `input` for event nodes).
 
-```sh
-sudo usermod -aG vpad,input $USER   # then log out and back in
-```
-
-Note for Fedora/RHEL hosts: udev does not scan
-`/usr/local/lib/udev/rules.d`, so install with `sudo make install
-PREFIX=/usr` there, or copy `packaging/99-vpad.rules` to
-`/etc/udev/rules.d/` manually; otherwise the group access never takes
-effect. Start the daemon per user with:
+Adding your user to the groups is the one step no installer can do for
+you, since it would have to guess which users run the daemon. Start
+the daemon per user with:
 
 ```sh
 systemctl --user enable --now vpad.service
@@ -105,9 +106,12 @@ sudo apt install libudev-dev libsdl3-dev rpm dpkg           # Debian/Ubuntu
   verification tests;
 - `rpm-build` / `dpkg`: run the `.rpm` / `.deb` packaging build tests.
 
-16 tests drive real virtual gamepads through `/dev/uinput` and need a
-writable uinput node with the same group access the shipped packaging
-sets up:
+The 16 tests that drive real virtual gamepads through `/dev/uinput`
+need the same group access a normal install sets up (see Install — it
+is not test-specific). If vpad is already installed system-wide, the
+group and rules exist; just make sure your user is in the groups
+(`usermod` step above, then re-login). To prepare a machine *without*
+installing the daemon:
 
 ```sh
 sudo install -Dm644 packaging/vpad.sysusers /usr/lib/sysusers.d/vpad.conf

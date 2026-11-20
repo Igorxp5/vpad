@@ -50,7 +50,8 @@ definition.
 make %{?_smp_mflags} CC=%{vpad_cc} VERSION=%{version}
 
 %install
-make install DESTDIR=%{buildroot} PREFIX=%{_prefix} CC=%{vpad_cc} VERSION=%{version}
+make install DESTDIR=%{buildroot} PREFIX=%{_prefix} CC=%{vpad_cc} VERSION=%{version} \
+    UDEV_RULES_DIR=%{_prefix}/lib/udev/rules.d SYSUSERS_DIR=%{_prefix}/lib/sysusers.d
 
 # /usr/etc is not FHS-clean: the example config belongs in /etc.
 # (mv into an existing /etc would nest it, so merge instead.)

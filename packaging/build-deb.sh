@@ -72,7 +72,8 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/stage"
 # shellcheck disable=SC2086
 make -C "$ROOT" BUILD="$PKG_BUILD" VERSION="$version" $ccargs \
-    install DESTDIR="$stage" PREFIX=/usr
+    install DESTDIR="$stage" PREFIX=/usr \
+    UDEV_RULES_DIR=/usr/lib/udev/rules.d SYSUSERS_DIR=/usr/lib/sysusers.d
 
 # Distro layout fixes: /usr/etc is not FHS-clean and the shipped unit
 # points at the `make install` default PREFIX.

@@ -12,7 +12,9 @@
 #   make dist       build a source tarball into $(BUILD)/dist
 #   make clean      remove build outputs
 #   make install    install binary, example config, udev rules, systemd
-#                   user service and sysusers file (PREFIX, DESTDIR)
+#                   user service and sysusers file (PREFIX, DESTDIR);
+#                   with empty DESTDIR also runs systemd-sysusers and
+#                   reloads udev
 #   make uninstall  remove installed files
 #
 # Variables:
@@ -56,6 +58,15 @@ endif
 
 PREFIX  ?= /usr/local
 DESTDIR ?=
+
+# System integration files. udev never scans $(PREFIX)-relative paths
+# under /usr/local, so the udev rule and sysusers fragment default to
+# the admin directories every distro reads; the distro packaging
+# overrides these to /usr/lib/... staging paths. With an empty DESTDIR
+# (a real host install) `make install` additionally runs
+# systemd-sysusers and reloads udev; staging builds skip that.
+UDEV_RULES_DIR ?= /etc/udev/rules.d
+SYSUSERS_DIR   ?= /etc/sysusers.d
 
 # Release version: read from the VERSION file unless overridden on the
 # command line or in the environment (`make VERSION=1.2.3`). Injected into
@@ -189,23 +200,48 @@ check: test
 # Packaging: binary + example config + udev rules + systemd user
 # service + sysusers group definition. DESTDIR-aware for distro-style
 # staging; `make uninstall` removes exactly what `make install` writes.
+# A host install (empty DESTDIR) also applies the group definition
+# (systemd-sysusers) and reloads udev, so `sudo make install` alone
+# completes the system setup; the daemon user's group membership
+# (usermod -aG vpad,input) stays a per-user step.
 install: all
 	install -Dm755 $(BINDIR)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
 	install -Dm644 packaging/vpad.ini.example \
 		$(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
 	install -Dm644 packaging/99-vpad.rules \
-		$(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-vpad.rules
+		$(DESTDIR)$(UDEV_RULES_DIR)/99-vpad.rules
 	install -Dm644 packaging/vpad.service \
 		$(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	install -Dm644 packaging/vpad.sysusers \
-		$(DESTDIR)$(PREFIX)/lib/sysusers.d/vpad.conf
+		$(DESTDIR)$(SYSUSERS_DIR)/vpad.conf
+ifeq ($(DESTDIR),)
+	@if command -v systemd-sysusers >/dev/null 2>&1; then \
+		systemd-sysusers $(SYSUSERS_DIR)/vpad.conf || \
+			echo "vpad: warning: systemd-sysusers failed; create the 'vpad' group manually" >&2; \
+	else \
+		echo "vpad: systemd-sysusers not found; create the 'vpad' group manually" >&2; \
+	fi
+	@if command -v udevadm >/dev/null 2>&1; then \
+		udevadm control --reload-rules || \
+			echo "vpad: warning: udev rule reload failed; run 'sudo udevadm control --reload-rules && sudo udevadm trigger' manually" >&2; \
+		udevadm trigger --subsystem-match=input || true; \
+	fi
+	@echo "vpad: done. Add each daemon user with: sudo usermod -aG vpad,input <user> (then re-login)"
+else
+	@echo "vpad: DESTDIR staging: skipping systemd-sysusers and udev reload"
+endif
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/vpad
 	rm -f $(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
-	rm -f $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-vpad.rules
+	rm -f $(DESTDIR)$(UDEV_RULES_DIR)/99-vpad.rules
 	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
-	rm -f $(DESTDIR)$(PREFIX)/lib/sysusers.d/vpad.conf
+	rm -f $(DESTDIR)$(SYSUSERS_DIR)/vpad.conf
+ifeq ($(DESTDIR),)
+	@if command -v udevadm >/dev/null 2>&1; then \
+		udevadm control --reload-rules || true; \
+	fi
+endif
 
 # Distribution packages. The scripts do their own staged builds (in
 # dedicated build directories under $(BUILD)/) and write artifacts to

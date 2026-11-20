@@ -86,7 +86,9 @@ At minimum:
 cannot find `sdl3`; in that case `make all`/`make test` still work and the
 probe-based tests report a skip (exit `77` convention). `make install`
 installs the binary, the example config, the udev rules, the systemd user
-unit and the sysusers group definition (§10.1). The fallback
+unit and the sysusers group definition (§10.1); with an empty `DESTDIR`
+it also applies the group (`systemd-sysusers`) and reloads udev. The
+fallback
 classification rule `packaging/99-vpad.rules` is shipped in the repository
 and installed by `make install` (§10.1).
 
@@ -1054,7 +1056,9 @@ The daemon must exit cleanly on SIGINT/SIGTERM and destroy all virtual devices.
 ### 10.1 udev and the vpad group
 
 `packaging/99-vpad.rules` (installed by `make install` as
-`$(PREFIX)/lib/udev/rules.d/99-vpad.rules`) ships two rules:
+`$(UDEV_RULES_DIR)/99-vpad.rules`, default `/etc/udev/rules.d/`; the
+distro packaging overrides `UDEV_RULES_DIR` to
+`/usr/lib/udev/rules.d`) ships two rules:
 
 ```udev
 KERNEL=="uinput", GROUP="vpad", MODE="0660"
@@ -1064,7 +1068,8 @@ SUBSYSTEM=="input", ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 - The first grants the `vpad` group read-write access to `/dev/uinput`
   (the daemon opens it `O_RDWR`, §5.4). The group itself is created by
   `packaging/vpad.sysusers` (installed as
-  `$(PREFIX)/lib/sysusers.d/vpad.conf`, consumed by
+  `$(SYSUSERS_DIR)/vpad.conf`, default `/etc/sysusers.d/`, packaging
+  overrides to `/usr/lib/sysusers.d/`; consumed by
   `systemd-sysusers`: `g vpad - -`); daemon users must be added to it.
 - The second is the classification fallback so SDL (which enumerates
   through udev) always sees the pads as joysticks.
@@ -1073,8 +1078,11 @@ SUBSYSTEM=="input", ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
   permissions.
 - `/dev/uinput` is never made world-writable.
 
-After installation: `udevadm control --reload-rules && udevadm trigger`
-and re-plug pads.
+A host `make install` (empty `DESTDIR`) runs `systemd-sysusers` for the
+shipped fragment and reloads udev automatically; staged installs
+(package builds) skip both so they never touch the build host. After
+any manual rule change: `udevadm control --reload-rules && udevadm
+trigger` and re-plug pads.
 
 ### 10.2 systemd
 
@@ -1304,6 +1312,10 @@ usage-error path (exit `2`) is testable everywhere. `list`, `info` and
 `assert` (count, name, GUID, VID/PID/version, `--unique`, `--json`,
 `--timeout`, and a heuristic `--xbox-mapping` check that the SDL mapping
 string places A on button 0 and X on button 2) are implemented.
+`list --json` emits an object envelope: `{"gamepads": [ ... ]}`.
+The probe compiles against the released SDL3 API (`SDL_JoystickID`
+gamepad ids, `SDL_GetGamepadStringForType`, `gdevice`/`gbutton`/`gaxis`
+event union members).
 
 `watch` is implemented: it opens the target pad (by `--name`, or
 the first gamepad), polls SDL events for `--duration` seconds (default 5),
