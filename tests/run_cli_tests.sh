@@ -703,15 +703,18 @@ if [ -n "$REPO_DIR" ]; then
         sh "$REPO_DIR/packaging/build-deb.sh" "not a version"
     if command -v dpkg-deb >/dev/null 2>&1 || \
        { command -v ar >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; }; then
+        deblog="$tmp/build-deb.log"
         deb=$(VPAD_OUT_DIR="$pkgout" VPAD_PKG_BUILD_DIR="$tmp/pkgdeb" \
-              sh "$REPO_DIR/packaging/build-deb.sh" 0.0.1-test 2>/dev/null | \
+              sh "$REPO_DIR/packaging/build-deb.sh" 0.0.1-test 2>"$deblog" | \
               tail -n 1)
         if [ -n "$deb" ] && [ -f "$deb" ]; then
             ok "build-deb.sh produces a .deb"
             if command -v dpkg-deb >/dev/null 2>&1; then
                 listing=$(dpkg-deb -c "$deb" 2>/dev/null)
+                # --fsys-tarfile emits an uncompressed tar stream, so no
+                # -z: let tar read the member from the plain stream.
                 unit=$(dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | \
-                      tar -xzO ./usr/lib/systemd/user/vpad.service 2>/dev/null)
+                      tar -xO ./usr/lib/systemd/user/vpad.service 2>/dev/null)
             else
                 mkdir -p "$tmp/debx"
                 listing=$( (cd "$tmp/debx" && ar x "$deb" && \
@@ -720,7 +723,10 @@ if [ -n "$REPO_DIR" ]; then
                         ./usr/lib/systemd/user/vpad.service < data.tar.gz) \
                         2>/dev/null)
             fi
-            if printf '%s' "$listing" | grep -q '^\./\?usr/bin/vpad' && \
+            # Anchor on the path tail: `dpkg-deb -c` prefixes each line
+            # with mode/owner/size, while the ar fallback's `tar -tzf`
+            # lists bare paths; both end with ./usr/bin/vpad.
+            if printf '%s' "$listing" | grep -q '\./usr/bin/vpad$' && \
                printf '%s' "$listing" | grep -q 'etc/vpad/vpad.ini.example' && \
                printf '%s' "$listing" | grep -q 'lib/systemd/user/vpad.service' && \
                printf '%s' "$listing" | grep -q 'lib/sysusers.d/vpad.conf' && \
@@ -731,6 +737,7 @@ if [ -n "$REPO_DIR" ]; then
             fi
         else
             bad "build-deb.sh produces a .deb"
+            tail -n 20 "$deblog" | sed 's/^/    build-deb: /'
         fi
     else
         skip "build-deb.sh produces a .deb" "no dpkg-deb and no ar fallback"
@@ -741,8 +748,9 @@ if [ -n "$REPO_DIR" ]; then
     check "build-rpm.sh rejects an invalid version" 2 "invalid version" \
         sh "$REPO_DIR/packaging/build-rpm.sh" "bad_version!"
     if command -v rpmbuild >/dev/null 2>&1; then
+        rpmbuildlog="$tmp/build-rpm.log"
         rpm_file=$(VPAD_OUT_DIR="$pkgout" VPAD_RPM_NODEPS=1 \
-            sh "$REPO_DIR/packaging/build-rpm.sh" 0.0.1-test 2>/dev/null | \
+            sh "$REPO_DIR/packaging/build-rpm.sh" 0.0.1-test 2>"$rpmbuildlog" | \
             head -n 1)
         if [ -n "$rpm_file" ] && [ -f "$rpm_file" ]; then
             ok "build-rpm.sh produces an RPM"
@@ -763,6 +771,9 @@ if [ -n "$REPO_DIR" ]; then
             fi
         else
             bad "build-rpm.sh produces an RPM"
+            tail -n 30 "$rpmbuildlog" | sed 's/^/    build-rpm: /'
+            skip "RPM carries /usr layout, config and MIT license" \
+                "no RPM produced"
         fi
     else
         skip "build-rpm.sh produces an RPM" "rpmbuild unavailable"
