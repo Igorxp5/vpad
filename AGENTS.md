@@ -38,6 +38,12 @@ belongs to and what the next unfinished step is.
   the test harness.
 - Prefer deterministic tests with fake file descriptors, fakes for syscalls, or
   in-memory fixtures over tests that depend on the host's physical devices.
+- SDL-level verification uses the in-repo headless `vpad-sdl3-probe`
+  (`make probe`), linked to the system SDL3 library. Do not add SDL as a git
+  submodule and do not use GUI/interactive SDL test tools; tests must not need
+  a desktop session.
+- Probe-based tests treat exit code `77` as "environment unavailable" and skip,
+  not fail.
 
 ## Build rules
 

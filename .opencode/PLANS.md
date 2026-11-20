@@ -17,6 +17,8 @@ milestone is completed, re-scoped, or split.
 | Config default | `~/.config/vpad/vpad.ini`, fallback `/etc/vpad/vpad.ini` |
 | Targets | Desktop Linux and SteamOS/Steam Deck |
 | Tests | Every feature has a success test and an error-path test |
+| SDL verification | In-repo headless `vpad-sdl3-probe`, linked to system SDL3 |
+| SDL dependency | System SDL3 via `pkg-config`; **no SDL git submodule** |
 
 ## Definition of done
 
@@ -41,12 +43,19 @@ Goal: a building project with a validated configuration.
 - Defaults when no config file exists.
 - `vpad --check-config`.
 - Example config `packaging/vpad.ini.example`.
+- `tests/tools/vpad-sdl3-probe.c` and a `probe` Make target:
+  headless SDL3 (`SDL_INIT_GAMEPAD` only, no video/audio/window), commands
+  `list`, `info`, `watch`, `rumble`, `assert`.
+- Probe exit codes: `0` pass, `1` assertion failed, `2` usage error, `77`
+  environment unavailable.
 
 Tests:
 
-- success: valid config parses; precedence resolves in the documented order.
+- success: valid config parses; precedence resolves in the documented order;
+  probe lists devices and validates identity/mapping.
 - error: malformed INI reports file and line; explicit missing config fails;
-  invalid `slots`/profile values fail; unknown keys warn without failing.
+  invalid `slots`/profile values fail; unknown keys warn without failing; probe
+  rejects wrong identity/count with exit `1` and invalid arguments with exit `2`.
 
 ## M1 — One virtual pad
 
@@ -63,12 +72,15 @@ Goal: a persistent Xbox 360 pad visible to the system.
 
 Tests:
 
-- success: device exists, identity and capabilities match via evdev ioctls.
+- success: device exists, identity and capabilities match via evdev ioctls;
+  `vpad-sdl3-probe assert --count 1 --name "v-pad Slot 1" --vid 0x045e
+  --pid 0x028e --version 0x0114 --xbox-mapping` passes.
 - error: missing `/dev/uinput` or permission denied produces a clear fatal
-  error and non-zero exit; partial creation cleans up already-created pads.
+  error and non-zero exit; partial creation cleans up already-created pads;
+  SDL probe is skipped with exit `77` when SDL3 or device access is unavailable.
 
-Manual verification: `evtest`, `sdl2-jstest --list`, Cemu lists the pad under
-`SDLController`, PCSX2 automatic mapping.
+Manual verification: `evtest`, `jstest`, the SDL3 probe, then Cemu lists the pad
+under `SDLController` and PCSX2 can automatically map it.
 
 ## M2 — One physical controller to Slot 1
 
@@ -88,7 +100,8 @@ Goal: physical input drives the virtual pad, with hotplug and neutral output.
 Tests:
 
 - success: fake source events produce expected virtual state; disconnect emits
-  neutral; hotplug adds and removes a source.
+  neutral; hotplug adds and removes a source; `vpad-sdl3-probe watch --json`
+  observes the forwarded button/axis changes and the neutral state.
 - error: unreadable device warns and is skipped; grab failure follows configured
   policy; truncated/invalid event data does not crash; source disappearing
   mid-read is handled.
@@ -163,3 +176,6 @@ DSU/`uhid` protocol encoders.
 ## Progress log
 
 - Project initialized: research, architecture and plan documents written.
+- SDL test strategy decided: use an in-repo headless SDL3 probe linked to the
+  system SDL3 library. `testcontroller` and the SDL git submodule were rejected
+  because they require a desktop session and a heavy vendored build.

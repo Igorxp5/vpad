@@ -29,7 +29,9 @@ See `docs/RESEARCH.md` for the evidence behind these decisions.
 - GNU `make`.
 - Linux kernel headers (`linux/input.h`, `linux/uinput.h`).
 - Optional: `libudev` development headers for hotplug/enumeration.
-- Optional for the test suite: `pkg-config`.
+- Optional for the test suite: `pkg-config` and **SDL3 development headers**
+  (`SDL3-devel`). The SDL tests use the system SDL3 library; SDL is **not**
+  vendored as a git submodule.
 
 The Makefile defaults to `CC ?= gcc-16` and must fail early if the compiler is
 not GCC major version 16.
@@ -64,6 +66,7 @@ At minimum:
 | Target | Purpose |
 | --- | --- |
 | `all` | Build the `vpad` daemon |
+| `probe` | Build the headless `vpad-sdl3-probe` test tool |
 | `test` | Build and run the complete test suite |
 | `check` | Alias for `test` |
 | `clean` | Remove build outputs |
@@ -105,6 +108,8 @@ At minimum:
 │   ├── test_identity.c
 │   ├── test_mapping.c
 │   ├── test_policy.c
+│   ├── tools/
+│   │   └── vpad-sdl3-probe.c
 │   └── ...
 └── packaging/
     ├── vpad.service
@@ -597,16 +602,38 @@ Require `/dev/uinput` and may be skipped when unavailable:
 
 - create one virtual pad, verify capabilities and identity via evdev ioctls;
 - create multiple pads, verify unique names/versions/GUIDs;
-- verify SDL sees the pad when SDL tools are installed (optional);
-- verify neutral state on source disconnect;
+- verify SDL sees the pad as a gamepad with the Xbox 360 mapping, using
+  `vpad-sdl3-probe`;
+- verify forwarded input and the neutral state on source disconnect with
+  `vpad-sdl3-probe watch --json`;
 - verify daemon clean shutdown destroys devices.
 
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.
 
+### 12.2.1 SDL3 probe
+
+`tests/tools/vpad-sdl3-probe.c` is a headless, test-only SDL3 consumer. It is
+the automated stand-in for Cemu and PCSX2, which both use SDL3 `SDL_Gamepad`.
+
+Requirements:
+
+- initialize only gamepad/haptic subsystems; never video, audio or a window;
+- enumerate with `SDL_GetGamepads()` and report name, GUID, VID, PID, product
+  version, type, path and mapping, including the per-GUID ordinal used by
+  Cemu's controller identity;
+- provide `list`, `info`, `watch`, `rumble` and `assert` commands;
+- `assert` supports count, name, GUID, VID/PID/version, Xbox mapping and unique
+  GUID/version checks, with `--json` output and a timeout for hotplug;
+- exit `0` on pass, `1` on assertion failure, `2` on usage error and `77` when
+  SDL3 or device access is unavailable.
+
+Build with `make probe` using `pkg-config sdl3`. Link the system SDL3 library;
+do not add SDL as a git submodule.
+
 ### 12.3 Manual test matrix
 
-- `evtest`, `jstest`, `sdl2-jstest --list`, `fftest`;
+- `evtest`, `jstest`, `vpad-sdl3-probe list`/`watch`, `fftest`;
 - Cemu: `SDLController` lists the pad and buttons map;
 - PCSX2: automatic mapping and rumble;
 - Steam: native game, Proton game, non-Steam emulator, SIAPI game;
