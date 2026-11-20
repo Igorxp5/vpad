@@ -12,6 +12,12 @@
  * (docs/ARCHITECTURE.md §12.1) and the daemon query socket serving the
  * live slot/binding table over the §4.6 status protocol.
  *
+ * M4 adds the force feedback bridge: every slot's uinput control fd is
+ * polled, UI_FF_UPLOAD/UI_FF_ERASE requests are answered immediately and
+ * translated to the bound source through the per-slot FF bridge
+ * (docs/ARCHITECTURE.md §5.5), plus the read-only `vpad doctor`
+ * environment health check (§12.4).
+ *
  * Exit codes:
  *   0  success
  *   1  runtime or configuration failure
@@ -34,14 +40,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-#define VPAD_VERSION "0.1.0 (milestone M3)"
+#define VPAD_VERSION "0.1.0 (milestone M4)"
 
 /* Fixed source table: no heap allocation in the event hot path. */
 #define VPAD_MAX_SOURCES 16u
@@ -57,7 +65,12 @@ enum ep_tag {
     EP_HOTPLUG = 1,
     EP_IPC = 2,                          /* daemon query socket listener */
     EP_SOURCE = 3,                       /* EP_SOURCE + source index */
+    EP_SLOT = 3 + VPAD_MAX_SOURCES,      /* EP_SLOT + slot index (M4 FF) */
 };
+
+/* Upper bound on registered epoll fds: signal + hotplug + ipc + sources +
+ * slot FF control fds. */
+#define VPAD_EPOLL_FDS (3u + VPAD_MAX_SOURCES + VPAD_MAX_SLOTS)
 
 /* Daemon context: the only mutable runtime state (AGENTS.md: no globals
  * outside the daemon context). */
@@ -89,6 +102,8 @@ static void usage(FILE *out, const char *prog)
             "usage: %s [options]\n"
             "       %s discover [--config <path>] [--input-dir <dir>]\n"
             "       %s list [--config <path>] [--input-dir <dir>]\n"
+            "       %s doctor [--config <path>] [--input-dir <dir>]\n"
+            "                    [--uinput-path <path>]\n"
             "\n"
             "subcommands:\n"
             "  discover            probe the input directory and report\n"
@@ -99,6 +114,10 @@ static void usage(FILE *out, const char *prog)
             "                      virtual pads currently present and, when\n"
             "                      the daemon's query socket is reachable,\n"
             "                      the live source-to-slot bindings\n"
+            "  doctor              check the runtime environment: uinput\n"
+            "                      node access, input device permissions,\n"
+            "                      Steam Input pads and config sanity\n"
+            "                      (exit 0 = no problems, 1 = problems)\n"
             "\n"
             "options:\n"
             "  -c, --config <path>   use this config file (must exist)\n"
@@ -118,7 +137,7 @@ static void usage(FILE *out, const char *prog)
             "Config precedence: --config > $VPAD_CONFIG >\n"
             "$XDG_CONFIG_HOME/vpad/vpad.ini > ~/.config/vpad/vpad.ini >\n"
             "/etc/vpad/vpad.ini\n",
-            prog, prog, prog, "/dev/input", VPAD_UINPUT_DEFAULT_PATH);
+            prog, prog, prog, prog, "/dev/input", VPAD_UINPUT_DEFAULT_PATH);
 }
 
 /* Blocks SIGINT/SIGTERM in the whole process and installs a signalfd so
@@ -233,6 +252,9 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
     }
     snprintf(se->base.name, sizeof(se->base.name), "%s", probe.name);
     source_evdev_set_grab_policy(se, ctx->cfg->grab_failed);
+
+    /* M4: make the probed FF capabilities visible to the FF bridge. */
+    source_evdev_caps_from_probe(&probe, &se->base.ff);
 
     rc = source_open(&se->base, path);
     if (rc != 0) {
@@ -416,9 +438,9 @@ static void build_status_snapshot(const struct daemon_ctx *ctx,
 
 /* --- event loop ---------------------------------------------------------------- */
 
-/* M2 event loop: signalfd + hotplug monitor + one fd per bound source.
- * The uinput fds carry no readable events until the M4 FF bridge.
- * Returns 0 on a clean signal-driven shutdown, 1 on an internal error. */
+/* M2/M4 event loop: signalfd + hotplug monitor + one fd per bound source
+ * + one FF control fd per slot (M4). Returns 0 on a clean signal-driven
+ * shutdown, 1 on an internal error. */
 static int run_event_loop(struct daemon_ctx *ctx)
 {
     sigset_t mask;
@@ -475,11 +497,29 @@ static int run_event_loop(struct daemon_ctx *ctx)
     scan_sources(ctx, ep_fd,
                  (ctx->input_dir != NULL) ? ctx->input_dir : "/dev/input");
 
+    /* M4: poll every slot's FF control fd. A slot whose fd cannot be
+     * registered logs loudly: uploads on that pad block the uploading
+     * application until the daemon restarts (RESEARCH §6.3). */
+    for (uint32_t i = 0; i < ctx->slots.n_slots; i++) {
+        int ff_fd = slot_ff_fd(&ctx->slots, i + 1u);
+        if (ff_fd < 0) {
+            continue;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.u32 = (uint32_t)EP_SLOT + i;
+        if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, ff_fd, &ev) != 0) {
+            log_error("registering the force feedback control fd of slot "
+                      "%u with epoll failed: %s (applications uploading "
+                      "effects on this pad will block)", i + 1u,
+                      strerror(errno));
+        }
+    }
+
     int exit_code = 0;
     for (;;) {
-        struct epoll_event events[2 + VPAD_MAX_SOURCES + 1u];
-        int n = epoll_wait(ep_fd, events,
-                           (int)(2u + VPAD_MAX_SOURCES + 1u), -1);
+        struct epoll_event events[VPAD_EPOLL_FDS];
+        int n = epoll_wait(ep_fd, events, (int)VPAD_EPOLL_FDS, -1);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -536,6 +576,16 @@ static int run_event_loop(struct daemon_ctx *ctx)
                     continue;
                 }
                 on_source_readable(ctx, ep_fd, i);
+                continue;
+            }
+            if (tag >= (uint32_t)EP_SLOT &&
+                tag < (uint32_t)EP_SLOT + VPAD_MAX_SLOTS) {
+                uint32_t slot_index = tag - (uint32_t)EP_SLOT;
+                int rc = slot_service_ff(&ctx->slots, slot_index + 1u);
+                if (rc < 0) {
+                    log_warn("servicing force feedback events on slot %u "
+                             "failed: %s", slot_index + 1u, strerror(-rc));
+                }
             }
         }
     }
@@ -577,6 +627,21 @@ static int probe_node_readonly(const char *path, struct evdev_probe *probe)
         int err = errno;
         log_warn("cannot open '%s': %s", path, strerror(err));
         return -err;
+    }
+    int rc = source_evdev_probe_fd(fd, probe);
+    if (close(fd) != 0) {
+        log_debug("closing '%s' failed: %s", path, strerror(errno));
+    }
+    return rc;
+}
+
+/* Same as probe_node_readonly but without the open-failure warning:
+ * `vpad doctor` reports those itself, once aggregated. */
+static int probe_node_quiet(const char *path, struct evdev_probe *probe)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -errno;
     }
     int rc = source_evdev_probe_fd(fd, probe);
     if (close(fd) != 0) {
@@ -779,6 +844,157 @@ static int cmd_list(const struct vpad_config *cfg, const char *dir,
     return 0;
 }
 
+/* --- `vpad doctor` (M4, docs/ARCHITECTURE.md §12.4) --------------------------
+ * Read-only environment health check. Exit code contract: 0 = no problems,
+ * 1 = at least one problem, 2 = usage (handled in main). */
+
+struct doctor_report {
+    unsigned problems;
+    unsigned infos;
+};
+
+__attribute__((format(printf, 3, 0)))
+static void doctor_vsay(struct doctor_report *r, const char *level,
+                        const char *fmt, va_list ap)
+{
+    (void)r;
+    printf("doctor: %s: ", level);
+    vprintf(fmt, ap);
+    fputc('\n', stdout);
+}
+
+static void doctor_problem(struct doctor_report *r, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    doctor_vsay(r, "problem", fmt, ap);
+    va_end(ap);
+    r->problems++;
+}
+
+static void doctor_info(struct doctor_report *r, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    doctor_vsay(r, "info", fmt, ap);
+    va_end(ap);
+    r->infos++;
+}
+
+static int cmd_doctor(const struct vpad_config *cfg, const char *dir,
+                      const char *uinput_node, const char *sock_override)
+{
+    struct doctor_report rep = {0u, 0u};
+
+    /* 1. The uinput node must exist and be openable read-write: the FF
+     * bridge reads control events from the pad fds (RESEARCH §6.3). */
+    const char *node = (uinput_node != NULL) ? uinput_node
+                                             : VPAD_UINPUT_DEFAULT_PATH;
+    struct stat st;
+    if (stat(node, &st) != 0) {
+        doctor_problem(&rep, "uinput node '%s' is missing (%s): load the "
+                             "module with 'modprobe uinput'", node,
+                       strerror(errno));
+    } else if (access(node, R_OK | W_OK) != 0) {
+        doctor_problem(&rep, "uinput node '%s' is not readable+writable "
+                             "for this user (%s): create the 'vpad' group, "
+                             "install packaging/99-vpad.rules (grants "
+                             "GROUP=vpad MODE=0660) and add this user to "
+                             "that group", node, strerror(errno));
+    } else {
+        printf("doctor: ok: uinput node '%s' is accessible\n", node);
+    }
+
+    /* 2. The evdev directory and its nodes must be readable. */
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        doctor_problem(&rep, "cannot open input directory '%s': %s", dir,
+                       strerror(errno));
+    } else {
+        unsigned int candidates = 0u;
+        unsigned int own_pads = 0u;
+        unsigned int unreadable = 0u;
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strncmp(ent->d_name, "event", 5) != 0) {
+                continue;
+            }
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+
+            struct evdev_probe probe;
+            int rc = probe_node_quiet(path, &probe);
+            if (rc == -EACCES || rc == -EPERM) {
+                unreadable++;
+                continue;
+            }
+            if (rc != 0) {
+                continue;              /* not an evdev device: not our show */
+            }
+            if (source_evdev_is_own_pad(probe.name)) {
+                own_pads++;
+                continue;
+            }
+            if (source_evdev_is_steam_pad(&probe)) {
+                doctor_problem(&rep, "Steam Input virtual pad '%s' (%s, "
+                                     "id %04x:%04x): disable Steam's "
+                                     "desktop gamepad input or events will "
+                                     "be delivered twice", path, probe.name,
+                               (unsigned)probe.vendor,
+                               (unsigned)probe.product);
+                continue;
+            }
+            if (source_evdev_has_joystick_bits(&probe)) {
+                candidates++;
+            }
+        }
+        closedir(d);
+        if (unreadable > 0u) {
+            doctor_problem(&rep, "%u event node(s) in '%s' are not readable "
+                                 "for this user: add this user to the "
+                                 "'input' group", unreadable, dir);
+        }
+        doctor_info(&rep, "%u physical joystick source(s), %u v-pad virtual "
+                          "pad(s) visible in '%s'", candidates, own_pads,
+                    dir);
+    }
+
+    /* 3. Build-time classification backend: without libudev the joystick
+     * classification falls back to capability bits (degrades, §8.5). */
+#ifdef VPAD_HAVE_UDEV
+    printf("doctor: ok: built with libudev (exact udev classification)\n");
+#else
+    doctor_info(&rep, "built without libudev: joystick classification uses "
+                      "the capability-bit fallback instead of udev "
+                      "properties (§8.5)");
+#endif
+
+    /* 4. Daemon reachability is informational: `vpad doctor` also runs
+     * before the daemon ever starts. */
+    const char *sock = sock_override;
+    if (sock == NULL) {
+        if (!cfg->socket_disabled && cfg->socket_path[0] != '\0') {
+            sock = cfg->socket_path;
+        }
+    }
+    if (sock != NULL) {
+        char resp[VPAD_IPC_RESP_MAX];
+        size_t len = 0u;
+        int rc = ipc_client_query(sock, "status\n", resp, sizeof(resp),
+                                  &len);
+        if (rc == 0) {
+            printf("doctor: ok: daemon reachable at '%s'\n", sock);
+        } else {
+            doctor_info(&rep, "daemon not reachable at '%s' (%s): the "
+                              "daemon is not running or the socket path is "
+                              "wrong", sock, strerror(-rc));
+        }
+    }
+
+    printf("doctor: %u problem(s), %u note(s)\n", rep.problems, rep.infos);
+    return (rep.problems > 0u) ? 1 : 0;
+}
+
 static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
 {
     ctx->cfg = cfg;
@@ -900,7 +1116,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "vpad: unknown option '%s'\n", arg);
             usage(stderr, prog);
             return 2;
-        } else if (strcmp(arg, "discover") == 0 || strcmp(arg, "list") == 0) {
+        } else if (strcmp(arg, "discover") == 0 || strcmp(arg, "list") == 0 ||
+                   strcmp(arg, "doctor") == 0) {
             if (subcmd != NULL) {
                 fprintf(stderr, "vpad: more than one subcommand given "
                                 "('%s' and '%s')\n", subcmd, arg);
@@ -970,12 +1187,17 @@ int main(int argc, char **argv)
         (ctx.input_dir != NULL) ? ctx.input_dir : "/dev/input";
 
     if (subcmd != NULL) {
+        const char *sock_for_cmd =
+            (cli_socket != NULL && !cfg.socket_disabled) ? cfg.socket_path
+                                                         : NULL;
         if (strcmp(subcmd, "discover") == 0) {
             return cmd_discover(&cfg, input_dir);
         }
-        return cmd_list(&cfg, input_dir,
-                        (cli_socket != NULL && !cfg.socket_disabled)
-                            ? cfg.socket_path : NULL);
+        if (strcmp(subcmd, "doctor") == 0) {
+            return cmd_doctor(&cfg, input_dir, ctx.uinput_path,
+                              sock_for_cmd);
+        }
+        return cmd_list(&cfg, input_dir, sock_for_cmd);
     }
 
     if (check_config) {

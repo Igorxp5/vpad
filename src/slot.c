@@ -72,6 +72,7 @@ int slot_manager_init_backend(struct slot_manager *sm,
         }
         sm->slots[i].pad = pad;
         sm->slots[i].bound = NULL;
+        ff_bridge_init(&sm->slots[i].ff);
     }
     return 0;
 }
@@ -157,6 +158,7 @@ int slot_bind(struct slot_manager *sm, uint32_t index, struct source *src)
         return -EBUSY;
     }
     slot->bound = src;
+    ff_bridge_attach(&slot->ff, src);    /* fresh FF table per binding (M4) */
     log_info("slot %u bound to source '%s' (%s)", index, src->name, src->path);
     return 0;
 }
@@ -175,6 +177,11 @@ int slot_unbind(struct slot_manager *sm, uint32_t index)
     }
     struct source *src = slot->bound;
     slot->bound = NULL;
+
+    /* Disconnect: every vpad-owned effect on this source is erased before
+     * the binding is dropped (M4, docs/ARCHITECTURE.md §5.5). The caller
+     * must still hold the source open (close_source unbinds first). */
+    ff_bridge_detach(&slot->ff);
 
     /* Disconnect: neutral state on the pad, pad persists (§5.3). */
     int rc = 0;
@@ -221,4 +228,28 @@ int slot_emit_state(const struct slot_manager *sm, uint32_t index,
         return -EINVAL;
     }
     return sink_emit(pad, state);
+}
+
+int slot_ff_fd(const struct slot_manager *sm, uint32_t index)
+{
+    if (sm == NULL || index == 0u || index > sm->n_slots) {
+        return -1;
+    }
+    const struct sink *pad = sm->slots[index - 1u].pad;
+    if (pad == NULL) {
+        return -1;
+    }
+    return sink_ff_fd(pad);
+}
+
+int slot_service_ff(struct slot_manager *sm, uint32_t index)
+{
+    if (sm == NULL || index == 0u || index > sm->n_slots) {
+        return -EINVAL;
+    }
+    struct sink *pad = sm->slots[index - 1u].pad;
+    if (pad == NULL) {
+        return -EINVAL;
+    }
+    return sink_service_ff(pad, &sm->slots[index - 1u].ff);
 }

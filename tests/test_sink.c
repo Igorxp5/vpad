@@ -128,9 +128,12 @@ static int find_evdev_by_name(const char *want, char *out_path,
 
 static int test_sink_uinput_integration(void)
 {
-    int probe_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    /* M4: the backend opens the node read-write (FF control events are
+     * read back), so the availability probe must use the same mode. */
+    int probe_fd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
     if (probe_fd < 0) {
-        SKIP("cannot open /dev/uinput (missing module or no permission)");
+        SKIP("cannot open /dev/uinput read-write (missing module or no "
+             "permission)");
     }
     close(probe_fd);
 

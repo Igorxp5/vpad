@@ -5,12 +5,14 @@ through `uinput`, so games and emulators (Cemu, PCSX2, Steam) always see a
 controller in a predictable slot, independent of which physical controller
 is connected.
 
-Status: **milestone M1**. The daemon creates persistent virtual Xbox 360
+Status: **milestone M4**. The daemon creates persistent virtual Xbox 360
 pads through `uinput` (slot-ordered, neutral startup baseline, clean
-SIGINT/SIGTERM shutdown) and validates its INI configuration. Physical
-controller input arrives in M2. Design and roadmap:
-`docs/ARCHITECTURE.md`, `.opencode/PLANS.md`, evidence in
-`docs/RESEARCH.md`.
+SIGINT/SIGTERM shutdown), binds physical controllers to slots with
+hotplug and per-device mapping profiles, bridges force feedback (rumble)
+from applications on the virtual pads to the bound physical controllers,
+and installs as a systemd **user** service with udev/sysusers packaging.
+Design and roadmap: `docs/ARCHITECTURE.md`, `.opencode/PLANS.md`,
+evidence in `docs/RESEARCH.md`.
 
 ## Build
 
@@ -22,20 +24,47 @@ make test WERROR=1   # full test suite (CI equivalent)
 make probe           # headless SDL3 probe; needs system SDL3 via pkg-config
 ```
 
+## Install
+
+```sh
+sudo make install                  # PREFIX=/usr/local by default
+sudo systemd-sysusers              # creates the 'vpad' group
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+`make install` stages the binary, the example config, the udev rule
+(`99-vpad.rules`: `vpad`-group access to `/dev/uinput` plus the pad
+classification fallback), the systemd user unit (`vpad.service`) and the
+sysusers file. `make uninstall` removes exactly those files; both honor
+`DESTDIR` and `PREFIX`.
+
+The daemon user must be in the `vpad` group (uinput access) and the
+`input` group (event nodes). Start the daemon per user with:
+
+```sh
+systemctl --user enable --now vpad.service
+```
+
 ## Usage
 
 ```sh
 ./build/vpad                           # run the daemon (slots from config)
 ./build/vpad --once                    # create pads, emit neutral, exit 0
 ./build/vpad --check-config            # validate and print config
-./build/vpad --check-config --config my.ini
+./build/vpad discover                  # probe devices + chosen profiles
+./build/vpad list                      # slots, live pads, live bindings
+./build/vpad doctor                    # environment health check
 ```
+
+`vpad doctor` checks uinput access, event-node permissions, Steam Input
+virtual pads (`28de:11ff`, which would duplicate events) and config
+sanity; it exits 0 when nothing is wrong and 1 when problems were found.
 
 The daemon creates `v-pad Slot N` pads (`045e:028e`, version `0x0114 +
 slot`) with the full Xbox 360 capability set and exits cleanly on
-SIGINT/SIGTERM. Creating devices needs access to `/dev/uinput` (see
-`docs/ARCHITECTURE.md` §10; group/udev rules ship fully with M4, a
-fallback classification rule is at `packaging/99-vpad.rules`).
+SIGINT/SIGTERM. Force feedback uploaded by games on the virtual pads is
+answered immediately and translated to the bound controller, degrading
+to rumble when the controller cannot represent an effect.
 
 Config precedence: `--config` > `$VPAD_CONFIG` >
 `$XDG_CONFIG_HOME/vpad/vpad.ini` > `~/.config/vpad/vpad.ini` >
@@ -44,10 +73,9 @@ Config precedence: `--config` > `$VPAD_CONFIG` >
 
 ## Layout
 
-- `src/` daemon modules (config, log, util, sink/sink_uinput, slot
-  implemented; source, mapping, policy, ff are M2+ skeletons behind
-  stable interfaces)
-- `tests/` unit tests, CLI integration tests and the headless
-  `tests/tools/vpad-sdl3-probe.c` SDL3 verification tool
-- `packaging/` example config and the `99-vpad.rules` udev fallback rule
-  (service unit and group-access rules arrive with M4)
+- `src/` daemon modules (config, log, util, sink/sink_uinput, slot,
+  source/source_evdev, mapping, identity, policy, hotplug, ipc, ff)
+- `tests/` unit tests, CLI integration tests, test tools
+  (`vpad-fake-source`, headless `vpad-sdl3-probe` SDL3 verification)
+- `packaging/` example config, `99-vpad.rules` udev rules,
+  `vpad.service` systemd user unit, `vpad.sysusers` group definition

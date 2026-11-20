@@ -1,13 +1,20 @@
-# v-pad udev fallback rule (shipped since M1; see docs/RESEARCH.md §6.2).
+# v-pad udev rules (M4 packaging; classification fallback shipped since M1,
+# see docs/RESEARCH.md §6.2).
 #
-# uinput pads with Xbox 360 capabilities are normally classified as
-# joysticks automatically. This rule guarantees ID_INPUT_JOYSTICK=1 for
-# v-pad's own virtual pads on udev versions that need the hint, so SDL
-# (which enumerates through udev) always sees them.
-#
-# Not installed by `make install` yet: the full packaging rules (vpad
-# group access to /dev/uinput and joystick devices) arrive with M4.
-# Install manually as /etc/udev/rules.d/99-vpad.rules and run
-# `udevadm control --reload-rules` if your pads are not classified.
+# Installed by `make install` as $PREFIX/lib/udev/rules.d/99-vpad.rules.
+# After installing: `udevadm control --reload-rules && udevadm trigger`
+# and re-plug the pads. The 'vpad' group is created by
+# packaging/vpad.sysusers (systemd-sysusers) or manually with
+# `groupadd vpad`; add every daemon user to it.
 
+# 1. Group access to /dev/uinput: the daemon creates its virtual pads
+#    through this node and must open it read-write (the FF bridge reads
+#    control events back, docs/RESEARCH.md §6.3).
+KERNEL=="uinput", GROUP="vpad", MODE="0660"
+
+# 2. udev fallback classification: uinput pads with Xbox 360 capabilities
+#    are normally classified as joysticks automatically; this rule
+#    guarantees ID_INPUT_JOYSTICK=1 for v-pad's own virtual pads on udev
+#    versions that need the hint, so SDL (which enumerates through udev)
+#    always sees them.
 SUBSYSTEM=="input", ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"

@@ -4,6 +4,7 @@
 #define VPAD_SLOT_H
 
 #include "config.h"
+#include "ff.h"
 #include "sink.h"
 #include "source.h"
 
@@ -11,6 +12,7 @@ struct vpad_slot {
     struct vpad_slot_config cfg;
     struct sink *pad;                  /* virtual pad owned by this slot */
     struct source *bound;              /* bound physical source, NULL if free */
+    struct ff_bridge ff;               /* pad-side FF effect table (M4) */
 };
 
 struct slot_manager {
@@ -65,5 +67,13 @@ int slot_find_by_source(const struct slot_manager *sm,
  * 1-based. Returns 0 or a negative errno. */
 int slot_emit_state(const struct slot_manager *sm, uint32_t index,
                     const struct gamepad_state *state);
+
+/* Force feedback plumbing (M4). slot_ff_fd returns the pad backend's
+ * readable FF control fd, or -1 when there is none; the daemon polls it.
+ * slot_service_ff drains the pending FF control events on the slot's pad
+ * and applies them to the slot's bridge. index is 1-based. Returns the
+ * number of events consumed (>= 0) or a negative errno. */
+int slot_ff_fd(const struct slot_manager *sm, uint32_t index);
+int slot_service_ff(struct slot_manager *sm, uint32_t index);
 
 #endif /* VPAD_SLOT_H */

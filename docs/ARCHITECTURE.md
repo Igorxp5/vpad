@@ -218,14 +218,25 @@ struct gamepad_state {
 struct source_ops {
     int  (*open)(struct source *src, const char *path);
     int  (*read)(struct source *src, struct gamepad_state *out);
-    int  (*set_rumble)(struct source *src, uint16_t strong, uint16_t weak);
+    /* Force feedback (M4, §5.5): upload stores the assigned physical
+     * effect id through out_id; erase removes it; play drives it.
+     * Any of the three may be NULL (dispatcher returns -ENOTSUP). */
+    int  (*ff_upload)(struct source *src, const struct ff_effect *effect,
+                      int16_t *out_id);
+    int  (*ff_erase)(struct source *src, int16_t effect_id);
+    int  (*ff_play)(struct source *src, int16_t effect_id, bool on);
     void (*close)(struct source *src);
 };
 
 struct sink_ops {
     int  (*create)(struct sink *snk, const struct sink_config *cfg);
     int  (*emit)(struct sink *snk, const struct gamepad_state *state);
-    int  (*handle_ff)(struct sink *snk, struct ff_request *req);
+    /* FF control plumbing (M4, §5.5): ff_fd is the readable control fd
+     * the daemon polls (-1 when the backend has none); service_ff
+     * drains pending FF control events and applies them to the slot's
+     * ff_bridge. Both may be NULL. */
+    int  (*ff_fd)(const struct sink *snk);
+    int  (*service_ff)(struct sink *snk, struct ff_bridge *bridge);
     void (*destroy)(struct sink *snk);
 };
 
@@ -316,6 +327,27 @@ M3 pins the mapping/profile contracts (`src/identity.h`, `src/mapping.h`,
   daemon captures each bound unit's canonical identity key
   (`identity_build_canonical`) at bind time so status serving performs
   no I/O.
+
+M4 pins the force feedback contracts (`src/ff.h`, `src/sink.h`,
+`src/source.h`, §5.5):
+
+- `struct ff_bridge` is the per-slot effect table: a fixed
+  `VPAD_FF_EFFECTS_MAX` (16) array indexed by the pad-side effect id
+  (the id the kernel reserved on the virtual pad), each row holding the
+  accepted effect type and the mapped physical effect id (`-1` = no
+  physical counterpart). It is embedded in `struct vpad_slot`; no heap,
+  no allocation in the FF hot path.
+- `ff_translate_effect(in, caps, out)` is pure (no I/O) and implements
+  the fallback rules of §5.5; `struct source_ff_caps`
+  (`has_ff/has_rumble/has_constant/has_sine`) is filled from the
+  source's `EVIOCGBIT(EV_FF)` probe bits at open time
+  (`source_evdev_caps_from_probe`).
+- The slot helpers `slot_ff_fd` / `slot_service_ff` expose each pad's
+  control fd to the daemon's epoll loop (tag `EP_SLOT`); `slot_bind`
+  attaches the bridge to the source, `slot_unbind` detaches it after
+  erasing every mapped physical effect.
+- `vpad doctor` implements the §12.4 environment health check with the
+  pinned exit contract: 0 = no problems, 1 = problems found, 2 = usage.
 
 ## 4. Configuration
 
@@ -674,12 +706,15 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
   slot order (`UI_DEV_DESTROY` + `close`). M1 registers no other fds;
   source and hotplug fds arrive in M2.
 - Per-pad uinput creation order: open the node with
-  `O_WRONLY | O_NONBLOCK | O_CLOEXEC` → `UI_SET_EVBIT` (EV_KEY, EV_ABS,
-  EV_FF) → `UI_SET_KEYBIT` (11 buttons) → `UI_SET_ABSBIT` (8 axes) →
-  `UI_SET_FFBIT` (`FF_RUMBLE`) → `UI_DEV_SETUP` (name, `BUS_USB` id,
-  `ff_effects_max = 16`) → `UI_ABS_SETUP` per axis → `UI_SET_PHYS` →
-  `UI_DEV_CREATE`. Any failure closes the fd, logs the failing ioctl and
-  node, and aborts startup.
+  `O_WRONLY | O_NONBLOCK | O_CLOEXEC` (changed to `O_RDWR` in M4: FF
+  control events are delivered as readable events on the pad fd and
+  the VFS rejects `read()` on an `O_WRONLY` fd, RESEARCH §6.3) →
+  `UI_SET_EVBIT` (EV_KEY, EV_ABS, EV_FF) → `UI_SET_KEYBIT` (11 buttons)
+  → `UI_SET_ABSBIT` (8 axes) → `UI_SET_FFBIT` (`FF_RUMBLE`) →
+  `UI_DEV_SETUP` (name, `BUS_USB` id, `ff_effects_max = 16`) →
+  `UI_ABS_SETUP` per axis → `UI_SET_PHYS` → `UI_DEV_CREATE`. Any
+  failure closes the fd, logs the failing ioctl and node, and aborts
+  startup.
 - Partial creation failure rolls back: `slot_manager_init_backend()`
   destroys every already-created pad and leaves all slot pad pointers
   NULL before returning the error.
@@ -690,11 +725,11 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
 - `emit()` writes the full state, not a diff, followed by one
   `SYN_REPORT`; the batch is stack-allocated (no hot-path heap). A
   diff-based emit is a possible M2 optimization.
-- FF: `EV_FF`/`FF_RUMBLE`/`ff_effects_max` are advertised, but the
-  uinput fd is never read before M4, so uploaded effects are never
-  consumed. An application uploading an FF effect may block until the
-  M4 bridge acknowledges uploads (see RESEARCH §9); M1 pads must not be
-  used with rumble enabled.
+- FF: `EV_FF`/`FF_RUMBLE`/`ff_effects_max` are advertised. In M1 the
+  uinput fd was never read, so uploaded effects were never consumed and
+  an application uploading an FF effect blocked until the kernel's 30 s
+  request timeout (see RESEARCH §9); M1 pads must not have been used
+  with rumble enabled. M4 closed this hazard (§5.5).
 - CLI test aids: `--once` (create pads, emit neutral, destroy, exit 0)
   and `--uinput-path <node>` (override `/dev/uinput`; lets tests inject
   open/ioctl failures deterministically).
@@ -704,6 +739,78 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
 - Tests locate the created `/dev/input/eventN` node by scanning
   `/dev/input` and matching `EVIOCGNAME`, because udev creates and
   removes nodes asynchronously.
+
+### 5.5 Force feedback bridge (M4)
+
+The bridge connects FF effects uploaded by applications on a virtual pad
+to the bound physical source. Kernel-side facts are recorded in
+RESEARCH §9; this section pins the implementation (`src/ff.c`,
+`src/sink_uinput.c`, `src/source_evdev.c`, `src/slot.c`, `src/main.c`).
+
+Effect id spaces:
+
+- The **pad-side id** is reserved by the kernel on the virtual pad
+  (0..`ff_effects_max - 1` = 0..15) before the upload reaches the
+  daemon; `UI_BEGIN_FF_UPLOAD` delivers it in `up.effect.id`.
+- The **physical id** is assigned by the source's kernel FF core via
+  `EVIOCSFF` (requested with `id = -1`).
+- The per-slot `struct ff_bridge` maps pad-side id → physical id. Both
+  tables are fixed size; there is no heap allocation in the FF path.
+
+Control flow (single-threaded, inside the daemon's epoll loop):
+
+- Each slot's uinput fd is registered with epoll (`slot_ff_fd`, tag
+  `EP_SLOT`). `sink_service_ff` reads up to 16 event records and answers
+  every request immediately: `UI_FF_UPLOAD` → `UI_BEGIN_FF_UPLOAD` →
+  bridge → always `UI_END_FF_UPLOAD`; `UI_FF_ERASE` →
+  `UI_BEGIN_FF_ERASE` → bridge → always `UI_END_FF_ERASE`. An upload is
+  acknowledged with retval 0 even when degraded (accepted without a
+  physical effect) so the uploading application is never left waiting;
+  only malformed ids out of the `ff_effects_max` range get a negative
+  retval. If an `END` ioctl itself fails, the error is logged loudly:
+  the uploading application stays blocked until the kernel's 30 s
+  timeout.
+- `EV_FF` events written by applications to the pad (play/stop, code =
+  pad-side effect id) are forwarded as `ff_play` on the source.
+  `FF_GAIN`/`FF_AUTOCENTER` settings are not bridged (logged at debug).
+- Plays are also driven by the source's own kernel when it replays the
+  uploaded effect; the daemon's forwarding covers the explicit
+  write-to-evdev path.
+
+Translation and fallback rules (`ff_translate_effect`, pure):
+
+1. `FF_RUMBLE` passes through when the source supports it. This is the
+   common case: the pads advertise only `FF_RUMBLE`, and the kernel
+   ff-core already converts constant/periodic(sine)/ramp effects to
+   rumble before the upload reaches the daemon (`compat_effect`).
+2. Any magnitude-carrying effect degrades to `FF_RUMBLE` when the
+   source supports it (0x7fff-scale peak magnitude, including envelope
+   levels, scaled up to the 0xffff rumble scale; strong = weak).
+3. A native representation on the source (constant → `FF_CONSTANT`,
+   sine periodic → `FF_PERIODIC`/`FF_SINE`) when the source advertises
+   those bits.
+4. For sources without `FF_RUMBLE`: constant, then sine fallbacks.
+5. `FF_RUMBLE` on a source without rumble support: scaled
+   constant/sine fallback.
+6. Anything else (condition effects, custom waveforms, a source with no
+   usable FF bits) is accepted and discarded on the pad side so the
+   application is released; the drop is logged at debug.
+
+Condition effects (`FF_SPRING`/`FF_FRICTION`/`FF_DAMPER`/`FF_INERTIA`)
+are normally rejected by the kernel before reaching the daemon (the pad
+does not advertise them and ff-core has no conversion): documented
+behavior, not an error.
+
+Binding lifecycle:
+
+- `slot_bind` attaches the bridge to the source (fresh table per
+  binding); `slot_unbind`/disconnect detaches it, erasing every mapped
+  physical effect through the source ops first, before the source fd is
+  closed. Closing the source fd additionally makes the kernel drop any
+  effect that fd owns (RESEARCH §9).
+- With no bound source, uploads are still acknowledged and held
+  pad-side without a physical counterpart (`n_degraded`), so plays and
+  erases stay consistent until a source is bound.
 
 ## 6. Slot and binding policy
 
@@ -737,7 +844,7 @@ All policies implement the same `policy_ops` interface.
 
 ## 7. Force feedback
 
-Implementation requirements:
+Implemented in M4; the pinned behavior is §5.5. Requirements:
 
 - Enable `EV_FF`/`FF_RUMBLE` and `ff_effects_max`.
 - Read `EV_UINPUT` events from the uinput fd.
@@ -918,38 +1025,51 @@ The daemon must exit cleanly on SIGINT/SIGTERM and destroy all virtual devices.
 
 ## 10. Permissions and packaging
 
-### 10.1 udev
+### 10.1 udev and the vpad group
 
-Ship rules that:
-
-- grant a `vpad` group or `uaccess` access to `/dev/uinput`;
-- grant the same group access to joystick-class input devices;
-- optionally set `ID_INPUT_JOYSTICK=1` for `v-pad Slot *` as a fallback.
-
-Example (to be refined during packaging):
+`packaging/99-vpad.rules` (installed by `make install` as
+`$(PREFIX)/lib/udev/rules.d/99-vpad.rules`) ships two rules:
 
 ```udev
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="vpad", MODE="0660"
-SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="vpad", MODE="0660"
+KERNEL=="uinput", GROUP="vpad", MODE="0660"
 SUBSYSTEM=="input", ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 ```
 
-Do not make `/dev/uinput` world-writable.
+- The first grants the `vpad` group read-write access to `/dev/uinput`
+  (the daemon opens it `O_RDWR`, §5.4). The group itself is created by
+  `packaging/vpad.sysusers` (installed as
+  `$(PREFIX)/lib/sysusers.d/vpad.conf`, consumed by
+  `systemd-sysusers`: `g vpad - -`); daemon users must be added to it.
+- The second is the classification fallback so SDL (which enumerates
+  through udev) always sees the pads as joysticks.
+- Event nodes stay owned by the standard `input` group: the daemon user
+  must also be a member of `input`. No rule changes `/dev/input/*`
+  permissions.
+- `/dev/uinput` is never made world-writable.
 
-Since M1 the repository ships the classification fallback rule as
-`packaging/99-vpad.rules` (the `ID_INPUT_JOYSTICK` line above). The
-group-access rules and `make install` wiring arrive with M4.
+After installation: `udevadm control --reload-rules && udevadm trigger`
+and re-plug pads.
 
 ### 10.2 systemd
 
-Provide a user service (`vpad.service`) with:
+`packaging/vpad.service` (installed as
+`$(PREFIX)/lib/systemd/user/vpad.service`) is a **user** service:
 
-- `Restart=always`;
-- `RestartSec=1`;
-- `After=graphical-session.target`;
-- suitable sandboxing where possible.
+- `Type=simple`, `ExecStart=/usr/local/bin/vpad` (the default `make
+  install PREFIX`);
+- `Restart=always`, `RestartSec=2`;
+- `After=graphical-session.target`, `PartOf=graphical-session.target`,
+  `WantedBy=default.target`;
+- `NoNewPrivileges=yes` (compatible with group-based device access: the
+  groups come from the account, not from file capabilities).
 
-A system service variant may read `/etc/vpad/vpad.ini`.
+Enable with `systemctl --user enable --now vpad.service`. A system
+service variant (reading `/etc/vpad/vpad.ini` and running as a dedicated
+user in the `vpad`/`input` groups) is future work.
+
+`make install DESTDIR=… [PREFIX=…]` stages binary, example config, udev
+rule, user unit and sysusers file; `make uninstall` removes exactly
+those paths (covered by the CLI test suite round trip).
 
 ## 11. Steam integration
 
@@ -959,7 +1079,8 @@ pads, which Steam and Proton already consume.
 Operational requirements:
 
 - Ignore Steam virtual pads (`28de:11ff`) when enumerating sources.
-- Provide `vpad doctor` to detect Steam virtual pads and print guidance.
+- `vpad doctor` (implemented since M4, §12.4) detects Steam virtual
+  pads and prints guidance.
 - Document per-game Steam Input settings:
   - disable Steam Input for Cemu/PCSX2/non-Steam legacy games;
   - enable it for Steam Input API-only games;
@@ -992,7 +1113,14 @@ No hardware required:
   references and the `[device]`-section override;
 - first-free policy selection, no-free-slot, disconnect/reconnect;
 - neutral state generation;
-- FF request translation logic where isolated from the kernel;
+- FF bridge (M4): pure `ff_translate_effect` fallback rules (rumble
+  passthrough, constant/periodic→rumble scaling, rumble→constant/sine
+  degradation, condition-effect drop, NULL arguments), attach/detach
+  lifecycle with physical-erase bookkeeping, no-source accept-and-discard,
+  backend-failure degradation, bad-id rejection, erase of known/unknown
+  ids, re-upload replacement and play/stop forwarding — all over a fake
+  recording source (no syscalls), plus a fork-based real-uinput
+  upload/erase round trip gated with exit 77;
 - evdev candidate classification over in-memory capability bitmaps;
 - hotplug inotify backend over a temp directory (forced backend seam);
 - evdev batch decoding, `SYN_DROPPED` resync, truncated records and
@@ -1056,6 +1184,20 @@ daemon reclaims a stale socket file placed at its `--socket` path,
 daemon's socket, and a clean SIGTERM shutdown leaves no socket file
 behind.
 
+Since M4 the CLI suite also covers `vpad doctor` deterministically
+without hardware (pinned exit codes: a `/dev/null` stand-in uinput node
+plus an empty input directory → 0; a missing uinput node or unopenable
+input directory → 1; usage → 2), the packaging files' content, and the
+`make install DESTDIR=…` / `make uninstall` round trip. In the gated
+block the FF bridge is tested end to end: the fake source runs with
+`--ff` (advertising `FF_RUMBLE`, servicing its own uploads), the
+`--send-ff` client uploads rumble/constant/condition effects on the
+daemon's pad (the condition effect must be rejected in the kernel),
+plays and erases; the fake source's log must show exactly the two
+representable uploads arriving as `FF_RUMBLE` plus the forwarded play.
+The probe suite's gated M4 test drives SDL `rumble` on the virtual pad
+and asserts it reaches the physical source through the bridge.
+
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.
 
@@ -1091,7 +1233,15 @@ the first gamepad), polls SDL events for `--duration` seconds (default 5),
 records gamepad button/axis change and device-removed events with
 millisecond timestamps, prints them (`--json` supported) and fails with
 exit `1` when `--expect-changes N` is given and fewer changes were
-observed. `rumble` remains a CLI stub until M4.
+observed.
+
+Since M4, `rumble` is implemented: it opens the target joystick (by
+`--name` or `--index` in joystick enumeration order), calls
+`SDL_RumbleJoystick` with `--strong`/`--weak` (0xffff scale, validated
+before SDL init) for `--duration` milliseconds (default 500) and exits
+`1` when SDL rejects the effect. Against a v-pad this exercises the
+daemon's FF bridge through SDL's evdev FF backend: an unanswered upload
+would block SDL until the kernel's 30 s timeout.
 
 ### 12.3 Manual test matrix
 
@@ -1102,6 +1252,26 @@ observed. `rumble` remains a CLI stub until M4.
 - SteamOS/Steam Deck: user service and controller access;
 - four physical controllers of different models;
 - suspend/resume and hotplug.
+
+### 12.4 `vpad doctor` environment health check (M4)
+
+`vpad doctor [--config F] [--input-dir DIR] [--uinput-path NODE]` is a
+read-only check of everything that commonly breaks v-pad:
+
+- the uinput node exists and is openable read-write (the FF bridge
+  needs to read control events back, RESEARCH §6.3); missing → load
+  the module; not accessible → `vpad` group + udev rule guidance;
+- the input directory is openable and its event nodes are readable
+  (aggregated `input`-group guidance instead of one line per node);
+- Steam Input virtual pads (`28de:11ff`) present → duplicate-event
+  warning (this is §11's "detect Steam virtual pads" requirement);
+- build-time classification backend (libudev vs capability fallback,
+  informational) and whether the daemon's query socket is reachable
+  (informational: `doctor` also runs before the daemon ever starts).
+
+Exit contract (pinned, tested): `0` = no problems, `1` = at least one
+problem, `2` = usage error. `ok:`/`problem:`/`info:` prefixed lines
+plus a final `doctor: N problem(s), M note(s)` summary.
 
 ## 13. Coding conventions
 
@@ -1126,7 +1296,7 @@ observed. `rumble` remains a CLI stub until M4.
 - `uhid` output backend for DS4/DualSense/Switch Pro identity, motion and
   touchpads.
 - Per-application profiles.
-- Control CLI/GUI (`vpad doctor`, `vpad reload`); `vpad list` and
-  `vpad discover` exist since M3, with live source-to-slot bindings
-  served by the §4.6 query socket.
+- Control CLI/GUI (`vpad reload`, live editing); `vpad list`,
+  `vpad discover` (M3) and `vpad doctor` (M4) exist, with live
+  source-to-slot bindings served by the §4.6 query socket.
 - Persistent virtual devices across daemon restarts via a small kernel sink.

@@ -88,7 +88,8 @@ static void fake_destroy(struct sink *snk)
 static const struct sink_ops fake_ops = {
     .create = fake_create,
     .emit = fake_emit,
-    .handle_ff = NULL,
+    .ff_fd = NULL,
+    .service_ff = NULL,
     .destroy = fake_destroy,
 };
 
@@ -286,11 +287,101 @@ static int test_slot_emit_state(void)
     return 0;
 }
 
+/* --- M4 FF bridge lifecycle through bind/unbind --------------------------------- */
+
+static unsigned slot_ff_erase_calls;
+static int16_t slot_ff_last_erased;
+
+static int slot_ff_src_open(struct source *src, const char *path)
+{
+    (void)src;
+    (void)path;
+    return 0;
+}
+static int slot_ff_src_read(struct source *src, struct gamepad_state *out)
+{
+    (void)src;
+    gamepad_state_neutral(out);
+    return 0;
+}
+static int slot_ff_src_upload(struct source *src, const struct ff_effect *e,
+                              int16_t *out_id)
+{
+    (void)src;
+    (void)e;
+    *out_id = 77;
+    return 0;
+}
+static int slot_ff_src_erase(struct source *src, int16_t id)
+{
+    (void)src;
+    slot_ff_erase_calls++;
+    slot_ff_last_erased = id;
+    return 0;
+}
+static void slot_ff_src_close(struct source *src)
+{
+    (void)src;
+}
+
+static const struct source_ops slot_ff_ops = {
+    .open = slot_ff_src_open,
+    .read = slot_ff_src_read,
+    .ff_upload = slot_ff_src_upload,
+    .ff_erase = slot_ff_src_erase,
+    .ff_play = NULL,
+    .close = slot_ff_src_close,
+};
+
+static int test_slot_ff_unbind_flushes_effects(void)
+{
+    fake_reset();
+    slot_ff_erase_calls = 0u;
+    slot_ff_last_erased = -1;
+
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct slot_manager sm;
+    EXPECT_EQ_INT(slot_manager_init_backend(&sm, &cfg, &fake_backend, NULL), 0);
+
+    /* The fake backend has no FF control fd or servicing. */
+    EXPECT_EQ_INT(slot_ff_fd(&sm, 1u), -1);
+    EXPECT_EQ_INT(slot_ff_fd(&sm, 0u), -1);
+    EXPECT_EQ_INT(slot_service_ff(&sm, 1u), -EINVAL);
+
+    struct source src;
+    memset(&src, 0, sizeof(src));
+    src.ops = &slot_ff_ops;
+    src.ff.has_ff = true;
+    src.ff.has_rumble = true;
+    snprintf(src.name, sizeof(src.name), "ffsrc");
+
+    EXPECT_EQ_INT(slot_bind(&sm, 1u, &src), 0);
+    EXPECT(sm.slots[0].ff.src == &src);
+
+    struct ff_effect e;
+    memset(&e, 0, sizeof(e));
+    e.type = FF_RUMBLE;
+    e.id = 2;
+    EXPECT_EQ_INT(ff_handle_upload(&sm.slots[0].ff, &e), 0);
+    EXPECT_EQ_INT(sm.slots[0].ff.effects[2].phys_id, 77);
+
+    /* Unbind must erase the vpad-owned physical effect and clear the table. */
+    EXPECT_EQ_INT(slot_unbind(&sm, 1u), 0);
+    EXPECT_EQ_INT(slot_ff_erase_calls, 1u);
+    EXPECT_EQ_INT(slot_ff_last_erased, 77);
+    EXPECT_EQ_INT(sm.slots[0].ff.n_effects, 0u);
+    EXPECT(sm.slots[0].ff.src == NULL);
+
+    slot_manager_shutdown(&sm);
+    return 0;
+}
+
 static int test_slot_real_uinput_wrapper(void)
 {
-    int probe_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    int probe_fd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
     if (probe_fd < 0) {
-        SKIP("cannot open /dev/uinput (missing module or no permission)");
+        SKIP("cannot open /dev/uinput read-write (module or permission)");
     }
     close(probe_fd);
 
@@ -311,5 +402,6 @@ void suite_slot(void)
     RUN(test_slot_rejects_bad_arguments);
     RUN(test_slot_first_free_and_bind);
     RUN(test_slot_emit_state);
+    RUN(test_slot_ff_unbind_flushes_effects);
     RUN(test_slot_real_uinput_wrapper);
 }

@@ -283,10 +283,13 @@ Reference:
 Used by `src/sink_uinput.c`. Sources: `include/uapi/linux/uinput.h`, the
 kernel uinput documentation and the host checks noted below.
 
-- `/dev/uinput` requires write access. A write-only fd is sufficient to
-  declare capabilities, create the device, inject events and (from M4)
-  read `EV_UINPUT` control events; the kernel docs example and `fftest`
-  use `O_WRONLY`.
+- `/dev/uinput` requires write access for setup ioctls and event
+  injection. The fd must be opened `O_RDWR` to *also* read the
+  `EV_UINPUT` control events back: the uinput fops provide `.read` on
+  the same fd, but the VFS rejects `read()` on an `O_WRONLY` fd
+  (`EBADF`). Corrected in M4: the earlier claim here (kernel-docs
+  example and `fftest` use `O_WRONLY`) is true only because those tools
+  never read the fd.
 - Host check (2026-11-20, Fedora): the node is `crw------- root root`,
   unprivileged open fails with `EACCES`; v-pad must then log a fatal,
   actionable error naming the node and exit non-zero.
@@ -549,29 +552,94 @@ limitation.
 
 ## 9. Force feedback
 
-uinput supports force feedback through:
+Pinned in M4 from upstream sources (torvalds/linux master:
+`drivers/input/misc/uinput.c`, `drivers/input/ff-core.c`,
+`include/uapi/linux/uinput.h`, `include/uapi/linux/input.h`) and the
+SDL3 3.2 API. Implementation: ARCHITECTURE §5.5.
 
-- `UI_SET_FFBIT` and `ff_effects_max`;
-- `EV_UINPUT` events with `UI_FF_UPLOAD` / `UI_FF_ERASE`;
-- `UI_BEGIN_FF_UPLOAD` / `UI_END_FF_UPLOAD`;
-- `UI_BEGIN_FF_ERASE` / `UI_END_FF_ERASE`.
+uinput FF interface (`uinput.c`):
 
-The daemon must translate uploaded effects to the physical device with
-`EVIOCSFF`, forward play/stop `EV_FF` events, and degrade gracefully when the
-physical device lacks an effect type. Most games only need `FF_RUMBLE`.
+- FF handling on the pad requires `UI_SET_EVBIT(EV_FF)` +
+  `UI_SET_FFBIT` and a nonzero `ff_effects_max` in `UI_DEV_SETUP`;
+  `UI_DEV_CREATE` fails (`EINVAL`, with a kernel debug message) when
+  `EV_FF` is set but `ff_effects_max` is 0.
+- An application's `EVIOCSFF`/`EVIOCRMFF` on the pad's evdev node goes
+  through ff-core into uinput's `upload`/`erase` handlers, which queue a
+  readable `EV_UINPUT` event on the uinput fd (code `UI_FF_UPLOAD` /
+  `UI_FF_ERASE`, value = request id). The submitting ioctl then waits on
+  a completion with a **30 s timeout**
+  (`wait_for_completion_timeout(…, 30 * HZ)` → `-ETIMEDOUT`): an owner
+  that never answers blocks the application for up to 30 s, not
+  forever. At most 16 requests are in flight
+  (`UINPUT_NUM_REQUESTS = 16`).
+- Servicing: `UI_BEGIN_FF_UPLOAD` (with the request id) copies the
+  kernel-side effect - including its reserved `effect.id` and any
+  `old` effect being replaced - into the caller's `struct
+  uinput_ff_upload`; the owner sets `retval` and calls
+  `UI_END_FF_UPLOAD`, which delivers it to the waiting application.
+  Erase uses `struct uinput_ff_erase` (`effect_id`, `retval`) with
+  `UI_BEGIN_FF_ERASE`/`UI_END_FF_ERASE`. Every successful BEGIN must be
+  followed by its END or the application waits for the 30 s timeout.
+- uinput rejects `FF_PERIODIC` with `FF_CUSTOM` waveform in the kernel
+  (`-EINVAL` in `uinput_dev_upload_effect`): it never reaches
+  userspace.
+- `uinput_create_device` sets the device's `->event` handler to
+  `uinput_dev_event`, which queues **every event directed at the
+  device** into the fd's readable buffer - including `EV_FF` events
+  written by other processes to the pad's evdev node (client writes go
+  through `input_inject_event`, which routes to `->event`) and the
+  `FF_GAIN`/`FF_AUTOCENTER` settings ff-core derives from
+  `EVIOCSFF`-independent ioctls. So effect plays/stops appear as
+  readable `EV_FF` events with `code = effect id`, `value = 1/0`.
+- `uinput_read` returns `-ENODEV` once the device is destroyed; closing
+  the uinput fd destroys the device and flushes outstanding requests
+  with `-ENODEV`.
 
-M1 interim state: the virtual pads advertise `EV_FF`/`FF_RUMBLE` but the
-daemon never reads `UI_FF_UPLOAD`/`UI_FF_ERASE` from the uinput fd until
-M4. Assumption (to verify in M4): the kernel input force-feedback core
-waits for the userspace `UI_END_FF_UPLOAD` acknowledgment, so an
-application uploading an effect to an M1 pad may block until the upload
-times out or the device is destroyed. M1 pads therefore must not be used
-with rumble enabled.
+ff-core effect semantics (`ff-core.c`, `evdev.c`):
+
+- Effect id reservation happens in the kernel before the upload reaches
+  userspace: `EVIOCSFF` with `id = -1` (or a taken/out-of-range id)
+  assigns the first free id below `ff_effects_max`; the id the
+  application finally sees is whatever the owner echoes back in
+  `UI_END_FF_UPLOAD`'s `effect.id`.
+- Uploading a type the device does not advertise: when the device
+  advertises `FF_RUMBLE`, `FF_CONSTANT`, sine `FF_PERIODIC` and
+  `FF_RAMP` are converted to `FF_RUMBLE` (`compat_effect`, 0x7fff-scale
+  magnitude scaled to 0xffff) before reaching userspace. Condition
+  effects (`FF_SPRING`, `FF_FRICTION`, `FF_DAMPER`, `FF_INERTIA`) and
+  other unadvertised types are rejected with `-ENOENT` in the kernel.
+- `EVIOCRMFF(id)` erases an effect; closing an evdev fd flushes every
+  effect owned by that fd (`input_ff_flush`), generating erase requests
+  to the owner. Writing `EV_FF { code = id, value = 1/0 }` to the
+  evdev node replays/stops that effect.
+- `EVIOCGBIT(EV_FF)` returns the device's ffbit mask (effect types plus
+  advertised periodic waveforms), which is how source FF capabilities
+  are probed.
+
+SDL3 (3.2 API):
+
+- `SDL_RumbleJoystick(SDL_Joystick *, Uint16 low, Uint16 high, Uint32
+  ms)` (and `SDL_StopRumble`) work on joystick handles; SDL3 has no
+  separate haptic init flag. Queued effects are applied during device
+  updates (`SDL_UpdateJoysticks()`). The Linux backend uploads
+  `FF_RUMBLE` through evdev `EVIOCSFF`, so SDL rumble on a v-pad goes
+  through the daemon's FF bridge.
+
+M4 status: implemented (`src/ff.c`, `src/sink_uinput.c`,
+`src/source_evdev.c`). The M1 hazard (unanswered uploads blocking apps
+for up to 30 s) is closed: every slot's uinput fd is polled in the
+daemon's epoll loop and each request is answered immediately. The
+deterministic suite covers translation/bridge behavior with fake
+sources; `tests/test_ff.c` adds a gated real-uinput upload/erase round
+trip, and gated CLI/probe tests cover the full app → pad → daemon →
+physical-source chain wherever `/dev/uinput` is usable.
 
 Reference:
 
 - <https://docs.kernel.org/input/uinput.html>
-- `include/uapi/linux/uinput.h`
+- `include/uapi/linux/uinput.h`, `drivers/input/misc/uinput.c`,
+  `drivers/input/ff-core.c`
+- <https://wiki.libsdl.org/SDL3/SDL_RumbleJoystick>
 
 ## 10. Permissions and packaging
 

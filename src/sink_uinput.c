@@ -1,15 +1,17 @@
-/* sink_uinput.c - uinput output backend (M1).
+/* sink_uinput.c - uinput output backend (M1: pad creation; M4: FF bridge).
  *
  * Creates one Xbox 360-compatible virtual pad per sink object through
  * /dev/uinput: identity per docs/ARCHITECTURE.md §5.1, the full capability
  * set of §5.2 (buttons, axes with UI_ABS_SETUP metadata, hat) plus the
- * EV_FF/FF_RUMBLE advertisement. UI_FF_UPLOAD/UI_FF_ERASE handling arrives
- * in M4; until then uploaded effects are simply never read from the uinput
- * fd and stay unhandled.
+ * EV_FF/FF_RUMBLE advertisement. UI_FF_UPLOAD/UI_FF_ERASE control events
+ * are drained and answered by uinput_service_ff() (§5.5): the kernel
+ * blocks the uploading application until we reply, so every request read
+ * from the uinput fd is answered immediately.
  *
  * Verified kernel API facts used here are recorded in docs/RESEARCH.md §6.3.
  */
 #include "sink_uinput.h"
+#include "ff.h"
 #include "log.h"
 #include "source.h"
 
@@ -104,9 +106,11 @@ static int uinput_create(struct sink *snk, const struct sink_config *cfg)
         ? cfg->device_node
         : VPAD_UINPUT_DEFAULT_PATH;
 
-    /* uinput control events (UI_FF_UPLOAD/...) are readable from a
-     * write-only fd, so O_WRONLY is sufficient (RESEARCH §6.3). */
-    int fd = open(node, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    /* The uinput fd must be opened read-write (M4): FF control events
+     * (EV_UINPUT/UI_FF_UPLOAD, UI_FF_ERASE) are delivered as readable
+     * events on this fd, and the VFS rejects read() on an O_WRONLY fd
+     * (docs/RESEARCH.md §6.3, corrected in M4). */
+    int fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         int err = errno;
         log_error("cannot open uinput device node '%s': %s "
@@ -248,6 +252,130 @@ static int uinput_emit(struct sink *snk, const struct gamepad_state *state)
     return 0;
 }
 
+/* --- force feedback control events (M4, docs/ARCHITECTURE.md §5.5) --------- */
+
+static int uinput_ff_fd(const struct sink *snk)
+{
+    const struct sink_uinput *su = (const struct sink_uinput *)snk;
+    return su->created ? su->fd : -1;
+}
+
+/* Answers one queued UI_FF_UPLOAD request. The kernel filled the effect
+ * (with its reserved pad-side id) into up.effect; we translate and apply
+ * it through the bridge, then always end the request so the uploading
+ * application is released (RESEARCH §6.3). */
+static void uinput_answer_upload(int fd, uint32_t request_id,
+                                 struct ff_bridge *bridge)
+{
+    struct uinput_ff_upload up;
+    memset(&up, 0, sizeof(up));
+    up.request_id = request_id;
+    if (ioctl(fd, UI_BEGIN_FF_UPLOAD, &up) != 0) {
+        int err = errno;
+        log_error("UI_BEGIN_FF_UPLOAD (request %u) failed: %s",
+                  request_id, strerror(err));
+        return;
+    }
+
+    up.retval = 0;                       /* accept by default */
+    int rc = ff_handle_upload(bridge, &up.effect);
+    if (rc < 0) {
+        up.retval = rc;                  /* malformed: report honestly */
+    }
+
+    if (ioctl(fd, UI_END_FF_UPLOAD, &up) != 0) {
+        log_error("UI_END_FF_UPLOAD (request %u) failed: %s - the "
+                  "uploading application stays blocked", request_id,
+                  strerror(errno));
+    }
+}
+
+static void uinput_answer_erase(int fd, uint32_t request_id,
+                                struct ff_bridge *bridge)
+{
+    struct uinput_ff_erase er;
+    memset(&er, 0, sizeof(er));
+    er.request_id = request_id;
+    if (ioctl(fd, UI_BEGIN_FF_ERASE, &er) != 0) {
+        int err = errno;
+        log_error("UI_BEGIN_FF_ERASE (request %u) failed: %s",
+                  request_id, strerror(err));
+        return;
+    }
+    er.retval = 0;
+    (void)ff_handle_erase(bridge, er.effect_id);
+    if (ioctl(fd, UI_END_FF_ERASE, &er) != 0) {
+        log_error("UI_END_FF_ERASE (request %u) failed: %s - the "
+                  "erasing application stays blocked", request_id,
+                  strerror(errno));
+    }
+}
+
+/* Drains readable FF events from the uinput fd and answers them.
+ * Returns the number of events consumed (>= 0) or negative errno. */
+static int uinput_service_ff(struct sink *snk, struct ff_bridge *bridge)
+{
+    struct sink_uinput *su = (struct sink_uinput *)snk;
+    if (!su->created) {
+        return -EINVAL;
+    }
+
+    struct input_event evs[16];
+    ssize_t n = read(su->fd, evs, sizeof(evs));
+    if (n < 0) {
+        int err = errno;
+        if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR) {
+            return 0;
+        }
+        return -err;
+    }
+    if (n == 0) {
+        return 0;
+    }
+
+    size_t whole = (size_t)n / sizeof(evs[0]);
+    if (whole * sizeof(evs[0]) != (size_t)n) {
+        log_warn("ignoring %zu trailing byte(s) from uinput pad '%s': "
+                 "partial event record",
+                 (size_t)n - whole * sizeof(evs[0]), su->name);
+    }
+
+    for (size_t i = 0; i < whole; i++) {
+        const struct input_event *ev = &evs[i];
+        if (ev->type == EV_UINPUT) {
+            if (ev->code == UI_FF_UPLOAD) {
+                uinput_answer_upload(su->fd, (uint32_t)ev->value, bridge);
+            } else if (ev->code == UI_FF_ERASE) {
+                uinput_answer_erase(su->fd, (uint32_t)ev->value, bridge);
+            } else {
+                log_debug("ignoring unknown EV_UINPUT code %u on pad '%s'",
+                          (unsigned)ev->code, su->name);
+            }
+        } else if (ev->type == EV_FF) {
+            /* Plays/stops arrive as EV_FF with the effect id in code;
+             * FF_GAIN and FF_AUTOCENTER are pad-wide settings we do not
+             * bridge (ARCHITECTURE §5.5). */
+            if (ev->code == FF_GAIN || ev->code == FF_AUTOCENTER) {
+                log_debug("ignoring FF setting %u (value %d) on pad '%s'",
+                          (unsigned)ev->code, ev->value, su->name);
+                continue;
+            }
+            int rc = ff_handle_play(bridge, (uint32_t)ev->code,
+                                    ev->value != 0);
+            if (rc == -ENOENT) {
+                log_debug("play of unknown effect id %u on pad '%s' ignored",
+                          (unsigned)ev->code, su->name);
+            } else if (rc < 0) {
+                log_warn("forwarding FF play (effect %u, value %d) on pad "
+                         "'%s' failed: %s", (unsigned)ev->code, ev->value,
+                         su->name, strerror(-rc));
+            }
+        }
+        /* Other event types are never generated by the uinput reader. */
+    }
+    return (int)whole;
+}
+
 static void uinput_destroy(struct sink *snk)
 {
     struct sink_uinput *su = (struct sink_uinput *)snk;
@@ -270,7 +398,8 @@ static void uinput_destroy(struct sink *snk)
 static const struct sink_ops uinput_ops = {
     .create = uinput_create,
     .emit = uinput_emit,
-    .handle_ff = NULL,                 /* FF bridge arrives in M4 */
+    .ff_fd = uinput_ff_fd,
+    .service_ff = uinput_service_ff,
     .destroy = uinput_destroy,
 };
 

@@ -136,6 +136,7 @@ int source_evdev_probe_fd(int fd, struct evdev_probe *out)
     }
     out->has_ev_key = bits_test(ev_bits, EV_KEY);
     out->has_ev_abs = bits_test(ev_bits, EV_ABS);
+    out->has_ev_ff = bits_test(ev_bits, EV_FF);
 
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(out->key_bits)), out->key_bits) < 0) {
         int err = errno;
@@ -146,6 +147,14 @@ int source_evdev_probe_fd(int fd, struct evdev_probe *out)
         int err = errno;
         log_debug("EVIOCGBIT(EV_ABS) on fd %d failed: %s", fd, strerror(err));
         return -err;
+    }
+
+    /* FF capability bits are best-effort: a device without EV_FF (or a
+     * fake fd that rejects the ioctl) simply gets no FF support. */
+    if (!out->has_ev_ff ||
+        ioctl(fd, EVIOCGBIT(EV_FF, sizeof(out->ff_bits)), out->ff_bits) < 0) {
+        memset(out->ff_bits, 0, sizeof(out->ff_bits));
+        out->has_ev_ff = false;
     }
     return 0;
 }
@@ -208,6 +217,26 @@ bool source_evdev_is_candidate(const struct evdev_probe *probe)
         return false;
     }
     return source_evdev_has_joystick_bits(probe);
+}
+
+void source_evdev_caps_from_probe(const struct evdev_probe *probe,
+                                  struct source_ff_caps *out)
+{
+    if (probe == NULL || out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->has_ff = probe->has_ev_ff;
+    if (!probe->has_ev_ff) {
+        return;
+    }
+    /* EVIOCGBIT(EV_FF) returns the device's ffbit: effect types plus, for
+     * periodic support, the advertised waveforms (RESEARCH §9: ff-core
+     * rejects a FF_PERIODIC upload whose waveform bit is not set). */
+    out->has_rumble = bits_test(probe->ff_bits, FF_RUMBLE);
+    out->has_constant = bits_test(probe->ff_bits, FF_CONSTANT);
+    out->has_sine = bits_test(probe->ff_bits, FF_PERIODIC) &&
+                    bits_test(probe->ff_bits, FF_SINE);
 }
 
 /* --- open: clock + grab ----------------------------------------------------- */
@@ -378,7 +407,9 @@ static void evdev_close(struct source *src)
     if (se->fd < 0) {
         return;
     }
-    /* Closing the fd releases EVIOCGRAB implicitly (docs/RESEARCH.md §6.4). */
+    /* Closing the fd releases EVIOCGRAB implicitly and makes the kernel
+     * drop every FF effect this fd owns (RESEARCH §9); slot_unbind has
+     * already erased our tracked effects. */
     if (close(se->fd) != 0) {
         log_warn("closing evdev source '%s' failed: %s", src->path,
                  strerror(errno));
@@ -387,19 +418,78 @@ static void evdev_close(struct source *src)
     se->grabbed = false;
 }
 
-static int evdev_set_rumble(struct source *src, uint16_t strong, uint16_t weak)
+/* --- force feedback (M4, docs/ARCHITECTURE.md §5.5) -------------------------- */
+
+static int evdev_ff_upload(struct source *src, const struct ff_effect *effect,
+                           int16_t *out_id)
 {
-    /* The force feedback bridge arrives in M4. */
-    (void)src;
-    (void)strong;
-    (void)weak;
-    return -ENOSYS;
+    struct source_evdev *se = (struct source_evdev *)src;
+    if (se->fd < 0) {
+        return -EINVAL;
+    }
+
+    /* The kernel assigns the physical effect id (id = -1) and returns it
+     * in the same struct (RESEARCH §9). */
+    struct ff_effect eff = *effect;
+    eff.id = (__s16)-1;
+    if (ioctl(se->fd, EVIOCSFF, &eff) != 0) {
+        int err = errno;
+        log_debug("EVIOCSFF on source '%s' failed: %s", src->path,
+                  strerror(err));
+        return -err;
+    }
+    if (out_id != NULL) {
+        *out_id = (int16_t)eff.id;
+    }
+    return 0;
+}
+
+static int evdev_ff_erase(struct source *src, int16_t effect_id)
+{
+    struct source_evdev *se = (struct source_evdev *)src;
+    if (se->fd < 0) {
+        return -EINVAL;
+    }
+    if (ioctl(se->fd, EVIOCRMFF, (int)effect_id) != 0) {
+        int err = errno;
+        log_debug("EVIOCRMFF(%d) on source '%s' failed: %s", (int)effect_id,
+                  src->path, strerror(err));
+        return -err;
+    }
+    return 0;
+}
+
+static int evdev_ff_play(struct source *src, int16_t effect_id, bool on)
+{
+    struct source_evdev *se = (struct source_evdev *)src;
+    if (se->fd < 0) {
+        return -EINVAL;
+    }
+
+    /* Writing an EV_FF event whose code is an uploaded effect id replays
+     * (value != 0) or stops (value == 0) that effect (RESEARCH §9). */
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = (__u16)EV_FF;
+    ev.code = (__u16)effect_id;
+    ev.value = on ? 1 : 0;
+
+    ssize_t w = write(se->fd, &ev, sizeof(ev));
+    if (w != (ssize_t)sizeof(ev)) {
+        int err = errno;
+        log_debug("EV_FF play write on source '%s' failed: %s", src->path,
+                  (w < 0) ? strerror(err) : "short write");
+        return (w < 0) ? -err : -EIO;
+    }
+    return 0;
 }
 
 static const struct source_ops evdev_ops = {
     .open = evdev_open,
     .read = evdev_read,
-    .set_rumble = evdev_set_rumble,
+    .ff_upload = evdev_ff_upload,
+    .ff_erase = evdev_ff_erase,
+    .ff_play = evdev_ff_play,
     .close = evdev_close,
 };
 

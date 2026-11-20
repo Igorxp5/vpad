@@ -39,7 +39,8 @@ static void fake_destroy(struct sink *snk)
 static const struct sink_ops fake_ops = {
     .create = fake_create,
     .emit = fake_emit,
-    .handle_ff = NULL,
+    .ff_fd = NULL,
+    .service_ff = NULL,
     .destroy = fake_destroy,
 };
 

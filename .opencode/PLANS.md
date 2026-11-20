@@ -141,6 +141,8 @@ Tests:
 
 ## M4 — Force feedback and packaging
 
+Status: **complete** (2026-11-20).
+
 Goal: rumble works and the daemon is installable.
 
 - uinput FF upload/erase handling (`UI_FF_UPLOAD`, `UI_FF_ERASE`, begin/end).
@@ -360,3 +362,59 @@ DSU/`uhid` protocol encoders.
   processes or sockets after the suite. Docs: ARCHITECTURE §3.4/§4.5/
   §4.6 (protocol spec)/§8.6/§12/§14, RESEARCH §6.6, PLANS M3 note,
   packaging/vpad.ini.example.
+- 2026-11-20 — **M4 complete.** Delivered: the force feedback bridge
+  (ARCHITECTURE §5.5, RESEARCH §9): per-slot fixed `struct ff_bridge`
+  effect table (pad-side kernel-reserved ids 0..15 → physical ids, no
+  heap in the FF path); uinput pad fds now opened `O_RDWR` (the FF
+  control events are readable on the pad fd; RESEARCH §6.3 corrected —
+  the M1-era "O_WRONLY is sufficient" claim was wrong) and every slot's
+  control fd is polled in the daemon's epoll loop (`EP_SLOT` tag);
+  `UI_FF_UPLOAD`/`UI_FF_ERASE` requests are answered immediately
+  (begin → bridge → always end; degraded uploads acknowledged with
+  retval 0 so apps are never left waiting — closes the M1 hazard where
+  an upload blocked apps for the kernel's 30 s timeout); pure
+  `ff_translate_effect` fallback ladder (rumble passthrough →
+  magnitude→rumble scaling → native constant/sine → constant/sine
+  fallbacks → accept-and-discard; condition effects are rejected in
+  the kernel before reaching us); `source_ops` `set_rumble` replaced
+  by `ff_upload`/`ff_erase`/`ff_play` over evdev `EVIOCSFF`/
+  `EVIOCRMFF`/`EV_FF` writes, with `struct source_ff_caps` filled from
+  probe `EVIOCGBIT(EV_FF)` bits; `sink_ops` `handle_ff` replaced by
+  `ff_fd`/`service_ff`; `slot_bind` attaches the bridge, `slot_unbind`
+  erases every mapped physical effect before releasing the source;
+  play/stop `EV_FF` forwarding; `FF_GAIN`/`FF_AUTOCENTER` ignored
+  (debug-logged). Packaging: `packaging/vpad.service` user unit
+  (`Restart=always`, `RestartSec=2`, `NoNewPrivileges=yes`,
+  `PartOf=graphical-session.target`), `packaging/vpad.sysusers`
+  (`g vpad - -`), `99-vpad.rules` extended with `KERNEL=="uinput",
+  GROUP="vpad", MODE="0660"` (classification rule kept), `make install`
+  stages binary + example config + udev rule + user unit + sysusers
+  under `DESTDIR`/`PREFIX`, `make uninstall` removes exactly those.
+  New subcommand `vpad doctor` (ARCHITECTURE §12.4): pinned exit codes
+  0 = no problems / 1 = problems / 2 = usage; checks uinput existence
+  and R+W access, input-dir openness and aggregate node readability,
+  Steam Input pads (`28de:11ff`) → duplicate-event guidance, libudev
+  build state and daemon socket reachability as notes. New/updated
+  tests: `tests/test_ff.c` rewritten (7 pure translation cases, 8
+  bridge behavior cases over a fake recording source incl. no-source
+  accept, backend-failure degradation, re-upload replacement, detach
+  erase bookkeeping, bad-id/unknown-id paths; fork-based real-uinput
+  upload+erase round trip gated with exit 77); slot FF lifecycle test
+  over the fake sink backend; source/slot/policy fakes updated for the
+  new ops; probe `rumble` implemented (`SDL_RumbleJoystick`,
+  `--strong/--weak` validated pre-SDL, gated M4 CLI test drives SDL
+  rumble through the bridge to a bound `--ff` fake source);
+  `vpad-fake-source` gains `--ff` (FF-advertising pad that services
+  its own uploads and logs `ff-stats`) and `--send-ff NAME` client
+  (rumble/constant accepted, condition effect rejected by the kernel,
+  play + erase); CLI suite gains doctor exit-code contract tests,
+  packaging content checks and a `make install DESTDIR=…`/`make
+  uninstall` round trip. Verification: `make test WERROR=1` → TOTAL
+  ran=178 passed=161 skipped=17 failed=0 (17 skips: 3 real-uinput unit
+  tests incl. the FF round trip, 13 gated CLI integration tests incl.
+  the 2 new FF ones, probe suite — this host has no usable
+  `/dev/uinput`, no SDL3, no libudev; all skip paths exercised every
+  run). Decisions recorded in ARCHITECTURE §3.4 (M4 contracts), §5.4
+  (O_RDWR correction), §5.5 (bridge semantics, fallback rules, id
+  spaces), §10 (shipped packaging), §12.4 (doctor contract) and
+  RESEARCH §6.3/§9 (verified uinput/ff-core/SDL3 facts).

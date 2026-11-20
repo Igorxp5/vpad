@@ -34,8 +34,10 @@ struct evdev_probe {
     uint16_t version;
     bool has_ev_key;
     bool has_ev_abs;
+    bool has_ev_ff;                    /* EV_FF advertised (M4) */
     unsigned char key_bits[KEY_MAX / 8u + 1u];
     unsigned char abs_bits[ABS_MAX / 8u + 1u];
+    unsigned char ff_bits[FF_CNT];     /* FF_* capability bits (M4) */
 };
 
 struct source_evdev {
@@ -87,5 +89,10 @@ bool source_evdev_has_joystick_bits(const struct evdev_probe *probe);
 bool source_evdev_is_own_pad(const char *name);
 bool source_evdev_is_steam_pad(const struct evdev_probe *probe);
 bool source_evdev_is_candidate(const struct evdev_probe *probe);
+
+/* Converts the probe's FF capability bits into the generic capability
+ * view used by the FF bridge (M4, docs/ARCHITECTURE.md §5.5). Pure. */
+void source_evdev_caps_from_probe(const struct evdev_probe *probe,
+                                  struct source_ff_caps *out);
 
 #endif /* VPAD_SOURCE_EVDEV_H */

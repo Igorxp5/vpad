@@ -43,7 +43,9 @@ static void fake_ops_close(struct source *src)
 static const struct source_ops fake_ops = {
     .open = fake_ops_open,
     .read = fake_ops_read,
-    .set_rumble = NULL,
+    .ff_upload = NULL,
+    .ff_erase = NULL,
+    .ff_play = NULL,
     .close = fake_ops_close,
 };
 
@@ -60,8 +62,10 @@ static int test_source_dispatchers(void)
     EXPECT_EQ_INT(fake_open_calls, 1u);
     EXPECT_EQ_INT(source_read(&src, &state), 1);
     EXPECT_EQ_INT(state.lx, 42);
-    /* set_rumble is NULL in this fake: dispatcher rejects it. */
-    EXPECT_EQ_INT(source_set_rumble(&src, 0u, 0u), -EINVAL);
+    /* The FF ops are NULL in this fake: dispatchers report unsupported. */
+    EXPECT_EQ_INT(source_ff_upload(&src, NULL, NULL), -EINVAL);
+    EXPECT_EQ_INT(source_ff_erase(&src, 0), -ENOTSUP);
+    EXPECT_EQ_INT(source_ff_play(&src, 0, true), -ENOTSUP);
     source_close(&src);
     EXPECT_EQ_INT(fake_close_calls, 1u);
 
@@ -69,7 +73,9 @@ static int test_source_dispatchers(void)
     memset(&src, 0, sizeof(src));
     EXPECT_EQ_INT(source_open(&src, "/dev/input/event0"), -EINVAL);
     EXPECT_EQ_INT(source_read(&src, &state), -EINVAL);
-    EXPECT_EQ_INT(source_set_rumble(&src, 0u, 0u), -EINVAL);
+    EXPECT_EQ_INT(source_ff_upload(&src, NULL, NULL), -EINVAL);
+    EXPECT_EQ_INT(source_ff_erase(&src, 0), -EINVAL);
+    EXPECT_EQ_INT(source_ff_play(&src, 0, true), -EINVAL);
     source_close(&src);                        /* must not crash */
     EXPECT_EQ_INT(source_open(NULL, "x"), -EINVAL);
     return 0;

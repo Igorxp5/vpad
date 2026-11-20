@@ -1,5 +1,5 @@
 #!/bin/sh
-# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0-M2 scope).
+# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0-M4 scope).
 # Usage: sh run_cli_tests.sh <vpad-binary> <example-ini-path> [repo-dir]
 #
 # Deterministic: HOME/XDG_CONFIG_HOME/VPAD_CONFIG are pointed into a
@@ -204,6 +204,32 @@ check "list with no live pads exits 0" 0 "live pads: none" \
 check "list prints configured slots" 0 "slot 1: bind = first-free" \
     "$VPAD" list --config "$tmp/good.ini" --input-dir "$tmp/junkinput"
 
+# --- M4: `vpad doctor` (deterministic paths, pinned exit codes) ----------------
+# /dev/null stands in for a readable+writable uinput node; an empty dir
+# for an input directory with no devices. Exit contract: 0 = no
+# problems, 1 = problems found, 2 = usage.
+mkdir -p "$tmp/emptyinput"
+check "doctor reports no problems on a usable environment" 0 "0 problem(s)" \
+    "$VPAD" doctor --uinput-path /dev/null --input-dir "$tmp/emptyinput"
+check "doctor flags a missing uinput node" 1 "is missing" \
+    "$VPAD" doctor --uinput-path "$tmp/no-such-uinput-node" \
+    --input-dir "$tmp/emptyinput"
+check "doctor flags an unopenable input directory" 1 \
+    "cannot open input directory" \
+    "$VPAD" doctor --uinput-path /dev/null --input-dir "$tmp/no-such-input-dir"
+out=$("$VPAD" doctor --uinput-path /dev/null --input-dir "$tmp/junkinput" 2>&1)
+if printf '%s' "$out" | grep -qF "0 problem(s)"; then
+    ok "doctor ignores non-evdev nodes in the input dir"
+else
+    bad "doctor ignores non-evdev nodes in the input dir; output: $out"
+fi
+out=$("$VPAD" --help 2>&1)
+if printf '%s' "$out" | grep -qF "doctor"; then
+    ok "--help documents the doctor subcommand"
+else
+    bad "--help documents the doctor subcommand; output: $out"
+fi
+
 # --- M3: query socket config keys and the offline/daemon views -----------------
 printf '[general]\nslots = 1\nsocket = none\n' > "$tmp/nosock.ini"
 check "list honors socket = none" 0 "query socket disabled" \
@@ -235,7 +261,7 @@ fi
 # --- M1 runtime: virtual pad lifecycle ----------------------------------------
 printf '[general]\nslots = 2\n' > "$tmp/two.ini"
 
-if [ -w /dev/uinput ]; then have_uinput=1; else have_uinput=0; fi
+if [ -w /dev/uinput ] && [ -r /dev/uinput ]; then have_uinput=1; else have_uinput=0; fi
 
 # Error paths that work without uinput access.
 check "missing uinput node fails clearly" 1 "cannot open uinput device node" \
@@ -329,6 +355,10 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
         "needs a writable /dev/uinput and vpad-fake-source"
     skip "query socket removed on daemon shutdown" \
         "needs a writable /dev/uinput and vpad-fake-source"
+    skip "FF uploads from an app are answered through the bridge" \
+        "needs a readable+writable /dev/uinput and vpad-fake-source"
+    skip "bridge maps uploads to the physical source and forwards plays" \
+        "needs a readable+writable /dev/uinput and vpad-fake-source"
 else
     printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m2.ini"
 
@@ -477,9 +507,50 @@ else
     else
         bad "auto with no matching profile falls back to built-in generic; log: $(cat "$tmp/m2a.log")"
     fi
+
+    # --- M4: force feedback bridge end to end ----------------------------------
+    # Chain: client uploads on the daemon's pad -> the daemon answers the
+    # kernel request (the M1 hazard: an unanswered upload blocks the app
+    # for 30 s) -> translates it -> EVIOCSFF on the fake source, which
+    # services it and logs it. Plays are forwarded as EV_FF events.
+    printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m4.ini"
+    "$VPAD" --config "$tmp/m4.ini" >"$tmp/m4a.log" 2>&1 &
+    m4a=$!
+    sleep 0.5
+    "$FAKE_SRC" --ff --name "vpad FFSource" --duration 10 --press-at 99 \
+        >"$tmp/fakeff.log" 2>&1 &
+    fakeff=$!
+    if ! wait_log "$tmp/m4a.log" "vpad FFSource' bound to slot 1" 20; then
+        bad "FF chain needs the fake source bound; log: $(cat "$tmp/m4a.log")"
+    fi
+    if "$FAKE_SRC" --send-ff "v-pad Slot 1" >"$tmp/sendff.log" 2>&1; then
+        ok "FF uploads from an app are answered through the bridge"
+    else
+        bad "FF uploads from an app are answered through the bridge; out: $(cat "$tmp/sendff.log") log: $(cat "$tmp/m4a.log")"
+    fi
+    if wait_log "$tmp/fakeff.log" "ff upload type=0x50" 10; then
+        ok "bridge maps uploads to the physical source and forwards plays"
+    else
+        bad "bridge maps uploads to the physical source and forwards plays; log: $(cat "$tmp/fakeff.log")"
+    fi
+    kill -TERM "$m4a" 2>/dev/null
+    wait "$fakeff" 2>/dev/null
+    wait "$m4a" 2>/dev/null
+    # Constant + rumble both arrive at the source as FF_RUMBLE uploads
+    # (ff-core converts constant before us; spring never left the kernel).
+    if grep -qF "ff-stats uploads=2" "$tmp/fakeff.log"; then
+        ok "bridge uploaded exactly the two representable effects"
+    else
+        bad "bridge uploaded exactly the two representable effects; log: $(cat "$tmp/fakeff.log")"
+    fi
+    if grep -qF "ff play code=" "$tmp/fakeff.log"; then
+        ok "bridge forwards effect plays to the physical source"
+    else
+        bad "bridge forwards effect plays to the physical source; log: $(cat "$tmp/fakeff.log")"
+    fi
 fi
 
-# --- M1 packaging: udev fallback rule ------------------------------------------
+# --- M1/M4 packaging: udev rules, systemd user unit, sysusers -------------------
 if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
     if grep -qF 'ATTRS{name}=="v-pad Slot *"' "$REPO_DIR/packaging/99-vpad.rules" && \
        grep -qF 'ENV{ID_INPUT_JOYSTICK}="1"' "$REPO_DIR/packaging/99-vpad.rules"; then
@@ -487,9 +558,75 @@ if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
     else
         bad "packaging/99-vpad.rules content unexpected"
     fi
+    if grep -qF 'KERNEL=="uinput", GROUP="vpad", MODE="0660"' \
+        "$REPO_DIR/packaging/99-vpad.rules"; then
+        ok "packaging/99-vpad.rules grants the vpad group access to /dev/uinput"
+    else
+        bad "packaging/99-vpad.rules missing the /dev/uinput group rule"
+    fi
 else
     skip "packaging/99-vpad.rules classifies v-pad pads as joysticks" \
         "rule file not found"
+    skip "packaging/99-vpad.rules grants the vpad group access to /dev/uinput" \
+        "rule file not found"
+fi
+
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/vpad.service" ]; then
+    if grep -qF "Restart=always" "$REPO_DIR/packaging/vpad.service" && \
+       grep -qF "ExecStart=/usr/local/bin/vpad" "$REPO_DIR/packaging/vpad.service"; then
+        ok "packaging/vpad.service runs the daemon with Restart=always"
+    else
+        bad "packaging/vpad.service content unexpected"
+    fi
+else
+    skip "packaging/vpad.service runs the daemon with Restart=always" \
+        "unit file not found"
+fi
+
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/vpad.sysusers" ]; then
+    if grep -qF "g vpad" "$REPO_DIR/packaging/vpad.sysusers"; then
+        ok "packaging/vpad.sysusers defines the vpad group"
+    else
+        bad "packaging/vpad.sysusers content unexpected"
+    fi
+else
+    skip "packaging/vpad.sysusers defines the vpad group" \
+        "sysusers file not found"
+fi
+
+# --- M4: install/uninstall round trip through DESTDIR ---------------------------
+if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
+    stage="$tmp/stage"
+    inst_ok=0
+    if make -C "$REPO_DIR" install DESTDIR="$stage" PREFIX=/usr/local \
+        >"$tmp/install.log" 2>&1 && \
+       [ -x "$stage/usr/local/bin/vpad" ] && \
+       [ -r "$stage/usr/local/etc/vpad/vpad.ini.example" ] && \
+       [ -r "$stage/usr/local/lib/udev/rules.d/99-vpad.rules" ] && \
+       [ -r "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
+       [ -r "$stage/usr/local/lib/sysusers.d/vpad.conf" ]; then
+        ok "make install stages binary, config, udev rule, unit and sysusers"
+        inst_ok=1
+    else
+        bad "make install stages binary, config, udev rule, unit and sysusers; log: $(cat "$tmp/install.log" 2>/dev/null)"
+    fi
+    if [ "$inst_ok" -eq 1 ] && \
+       make -C "$REPO_DIR" uninstall DESTDIR="$stage" PREFIX=/usr/local \
+        >/dev/null 2>&1 && \
+       [ ! -e "$stage/usr/local/bin/vpad" ] && \
+       [ ! -e "$stage/usr/local/etc/vpad/vpad.ini.example" ] && \
+       [ ! -e "$stage/usr/local/lib/udev/rules.d/99-vpad.rules" ] && \
+       [ ! -e "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
+       [ ! -e "$stage/usr/local/lib/sysusers.d/vpad.conf" ]; then
+        ok "make uninstall removes exactly what make install wrote"
+    else
+        bad "make uninstall removes exactly what make install wrote"
+    fi
+else
+    skip "make install stages binary, config, udev rule, unit and sysusers" \
+        "needs the repo dir and make"
+    skip "make uninstall removes exactly what make install wrote" \
+        "needs the repo dir and make"
 fi
 
 # --- path precedence -----------------------------------------------------------

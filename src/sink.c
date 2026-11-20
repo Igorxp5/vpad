@@ -30,3 +30,20 @@ void sink_destroy(struct sink *snk)
     }
     snk->ops->destroy(snk);
 }
+
+int sink_ff_fd(const struct sink *snk)
+{
+    if (snk == NULL || snk->ops == NULL || snk->ops->ff_fd == NULL) {
+        return -1;
+    }
+    return snk->ops->ff_fd(snk);
+}
+
+int sink_service_ff(struct sink *snk, struct ff_bridge *bridge)
+{
+    if (snk == NULL || bridge == NULL || snk->ops == NULL ||
+        snk->ops->service_ff == NULL) {
+        return -EINVAL;
+    }
+    return snk->ops->service_ff(snk, bridge);
+}

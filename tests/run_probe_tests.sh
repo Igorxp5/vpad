@@ -10,10 +10,11 @@
 # pass on machines where SDL3 exists but no gamepad environment does.
 # SDL-dependent tests treat probe exit 77 as skip.
 #
-# With a vpad binary and a usable /dev/uinput, the M1 integration test
+# If a vpad binary and a usable /dev/uinput exist, the M1 integration test
 # starts the daemon and asserts SDL sees the created pad with the exact
 # identity and the standard Xbox 360 mapping; the M2 integration test adds
-# a fake physical source and asserts SDL sees the forwarded changes.
+# a fake physical source and asserts SDL sees the forwarded changes; the
+# M4 integration test drives SDL rumble through the daemon's FF bridge.
 
 set -u
 
@@ -63,8 +64,11 @@ check_rc "watch invalid --expect-changes exits 2" 2 \
     "$PROBE" watch --expect-changes not-a-number
 check_rc "watch invalid --duration exits 2" 2 "$PROBE" watch --duration -3
 
-# --- stub commands exist -------------------------------------------------------
-check_rc "rumble stub exits 0" 0 "$PROBE" rumble --name anything
+# --- rumble argument validation (M4) --------------------------------------------
+check_rc "rumble invalid --strong exits 2" 2 \
+    "$PROBE" rumble --name x --strong not-a-number
+check_rc "rumble out-of-range --strong exits 2" 2 \
+    "$PROBE" rumble --name x --strong 65536
 
 # --- SDL-dependent commands ----------------------------------------------------
 # If SDL3 cannot initialize (no install, no device access), the probe exits
@@ -108,6 +112,8 @@ else
         "$PROBE" assert --name "no-such-pad-vpad-probe" --timeout 0
     check_rc "info unknown name fails with 1" 1 \
         "$PROBE" info --name "no-such-pad-vpad-probe"
+    check_rc "rumble unknown name fails with 1" 1 \
+        "$PROBE" rumble --name "no-such-pad-vpad-probe"
 fi
 
 # --- M1 integration: daemon-created pad is a gamepad for SDL -------------------
@@ -175,6 +181,43 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ] && \
 else
     skip "SDL sees forwarded changes" \
         "needs the probe, the vpad binary, vpad-fake-source and a writable /dev/uinput"
+fi
+
+# --- M4 integration: SDL rumble flows through the FF bridge --------------------
+# SDL uploads a rumble effect on the daemon's pad (EVIOCSFF); the daemon
+# answers the kernel request, translates it and applies it to the bound
+# FF-capable fake source, which services and logs it.
+if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -r /dev/uinput ] && [ -w /dev/uinput ] && \
+   [ -n "$FAKE_SRC" ] && [ -x "$FAKE_SRC" ]; then
+    itmp=$(mktemp -d /tmp/opencode/vpad-probe-m4.XXXXXX 2>/dev/null || \
+           mktemp -d /tmp/vpad-probe-m4.XXXXXX)
+    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
+        "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
+    daemon_pid=$!
+    "$PROBE" assert --name "v-pad Slot 1" --timeout 5 >/dev/null 2>&1
+    "$FAKE_SRC" --ff --name "vpad RumbleSource" --duration 6 --press-at 99 \
+        >"$itmp/fake.log" 2>&1 &
+    fake_pid=$!
+    sleep 1
+    "$PROBE" rumble --name "v-pad Slot 1" --strong 30000 --weak 10000 \
+        --duration 300 >"$itmp/rumble.log" 2>&1
+    rc=$?
+    wait "$fake_pid" 2>/dev/null
+    kill -TERM "$daemon_pid" 2>/dev/null
+    wait "$daemon_pid" 2>/dev/null
+    if [ "$rc" -eq 77 ]; then
+        skip "SDL rumble on the pad reaches the source through the bridge" \
+            "SDL3 environment unavailable (exit 77)"
+    elif [ "$rc" -eq 0 ] && grep -qF "ff upload type=0x50" "$itmp/fake.log"; then
+        ok "SDL rumble on the pad reaches the source through the bridge"
+    else
+        bad "SDL rumble on the pad reaches the source through the bridge (exit $rc); daemon: $(cat "$itmp/daemon.log"); rumble: $(cat "$itmp/rumble.log"); fake: $(cat "$itmp/fake.log")"
+    fi
+    rm -rf "$itmp"
+else
+    skip "SDL rumble on the pad reaches the source through the bridge" \
+        "needs the probe, the vpad binary, vpad-fake-source and a readable+writable /dev/uinput"
 fi
 
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"

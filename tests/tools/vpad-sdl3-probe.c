@@ -9,7 +9,7 @@
  *   info (--name NAME | --index N) [--json]
  *   watch [--name NAME] [--json] [--duration SECONDS]
  *         [--expect-changes N]                 (M2)
- *   rumble (--name NAME | --index N) ...       (stub until M4)
+ *   rumble (--name NAME | --index N) ...       (M4)
  *   assert [--count N] [--name NAME] [--guid GUID] [--vid HEX] [--pid HEX]
  *          [--version HEX] [--xbox-mapping] [--unique] [--timeout SEC]
  *          [--json]
@@ -77,7 +77,7 @@ static void usage(FILE *out)
             "  watch [--name NAME] [--json] [--duration SECONDS]\n"
             "        [--expect-changes N]     observe button/axis changes\n"
             "  rumble (--name NAME | --index N) [--strong V] [--weak V]\n"
-            "         [--duration MS]                   (stub until M4)\n"
+            "         [--duration MS]        upload+play a rumble effect\n"
             "  assert [--count N] [--name NAME] [--guid GUID] [--vid HEX]\n"
             "         [--pid HEX] [--version HEX] [--xbox-mapping] [--unique]\n"
             "         [--timeout SEC] [--json]\n"
@@ -531,6 +531,87 @@ static int cmd_watch(const char *name, uint32_t duration_s,
     return EXIT_PASS;
 }
 
+/* --- rumble: upload + play a rumble effect through SDL (M4) -------------------
+ * Exercises the daemon's FF bridge end to end: SDL uploads a FF_RUMBLE
+ * effect to the virtual pad's evdev node, the daemon answers the
+ * UI_FF_UPLOAD and translates it for the bound source (or accepts and
+ * discards it when no source is bound). A pad whose uploads are never
+ * serviced would block SDL here forever, so this is the automated
+ * stand-in for "the game vibrates". */
+
+static int cmd_rumble(const char *name, bool has_index, uint32_t index,
+                      uint32_t strong, uint32_t weak, uint32_t duration_ms,
+                      bool json)
+{
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    if (ids == NULL) {
+        fprintf(stderr, "probe: SDL_GetJoysticks: %s\n", SDL_GetError());
+        return EXIT_ENV;
+    }
+
+    SDL_Joystick *target = NULL;
+    char target_name[128] = "";
+    for (int i = 0; i < count && target == NULL; i++) {
+        if (has_index && (uint32_t)i != index) {
+            continue;
+        }
+        SDL_Joystick *j = SDL_OpenJoystick(ids[i]);
+        if (j == NULL) {
+            continue;
+        }
+        const char *jname = SDL_GetJoystickName(j);
+        if (!has_index && jname != NULL && strcmp(jname, name) != 0) {
+            SDL_CloseJoystick(j);
+            continue;
+        }
+        snprintf(target_name, sizeof(target_name), "%s",
+                 (jname != NULL) ? jname : "(unnamed)");
+        target = j;
+    }
+    if (target == NULL) {
+        fprintf(stderr, "probe: no joystick matched for rumble\n");
+        return EXIT_ASSERT;
+    }
+
+    /* SDL applies queued rumble requests during device updates. */
+    SDL_UpdateJoysticks();
+
+    bool ok = SDL_RumbleJoystick(target, (Uint16)strong, (Uint16)weak,
+                                 (Uint32)duration_ms);
+    SDL_UpdateJoysticks();
+    char sdl_err[256] = "";
+    if (!ok) {
+        snprintf(sdl_err, sizeof(sdl_err), "%s", SDL_GetError());
+    }
+
+    /* Let the effect run to its natural end before closing the device:
+     * closing releases the effect through the kernel (and the daemon's
+     * bridge never sees it owned by us). */
+    SDL_Delay(duration_ms);
+    SDL_UpdateJoysticks();
+    SDL_CloseJoystick(target);
+
+    if (json) {
+        char esc_name[512];
+        json_escape(target_name, esc_name, sizeof(esc_name));
+        printf("{\"rumble\": {\"name\": \"%s\", \"ok\": %s,"
+               " \"strong\": %u, \"weak\": %u, \"duration_ms\": %u}",
+               esc_name, ok ? "true" : "false", strong, weak, duration_ms);
+        if (!ok) {
+            char esc_err[512];
+            json_escape(sdl_err, esc_err, sizeof(esc_err));
+            printf(", \"error\": \"%s\"", esc_err);
+        }
+        printf("}\n");
+    } else {
+        printf("rumble on '%s': strong=%u weak=%u for %u ms: %s\n",
+               target_name, strong, weak, duration_ms,
+               ok ? "ok" : sdl_err);
+    }
+    return ok ? EXIT_PASS : EXIT_ASSERT;
+}
+
 /* --- argument parsing (before any SDL call, so usage errors always
  * return 2 even on machines without SDL3 device access) ------------------- */
 
@@ -650,8 +731,6 @@ int main(int argc, char **argv)
     }
 
     (void)has_index;                         /* watch/info use it above */
-    (void)strong;
-    (void)weak;
 
     if (strcmp(cmd, "list") == 0) {
         if (!SDL_Init(SDL_INIT_GAMEPAD)) {
@@ -735,9 +814,22 @@ int main(int argc, char **argv)
             usage(stderr);
             return EXIT_USAGE;
         }
-        fprintf(stderr,
-                "probe: 'rumble' is not implemented until milestone M4\n");
-        return EXIT_PASS;
+        if (strong > 0xffffu || weak > 0xffffu) {
+            fprintf(stderr, "probe: --strong/--weak must fit in 16 bits\n");
+            return EXIT_USAGE;
+        }
+        if (duration == 0u) {
+            duration = 500u;                   /* default rumble window, ms */
+        }
+        if (!SDL_Init(SDL_INIT_GAMEPAD)) {
+            fprintf(stderr, "probe: SDL3 gamepad init failed: %s\n",
+                    SDL_GetError());
+            return EXIT_ENV;
+        }
+        int rc = cmd_rumble(name, has_index, index, strong, weak, duration,
+                            json);
+        SDL_Quit();
+        return rc;
     }
 
     fprintf(stderr, "probe: unknown command '%s'\n", cmd);

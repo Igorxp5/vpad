@@ -8,7 +8,8 @@
 #   make test       build and run the full test suite (alias: check)
 #   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
 #   make clean      remove build outputs
-#   make install    install binary and example config (PREFIX, DESTDIR)
+#   make install    install binary, example config, udev rules, systemd
+#                   user service and sysusers file (PREFIX, DESTDIR)
 #   make uninstall  remove installed files
 #
 # Flags:
@@ -155,14 +156,26 @@ endif
 
 check: test
 
+# M4 packaging: binary + example config + udev rules + systemd user
+# service + sysusers group definition. DESTDIR-aware for distro-style
+# staging; `make uninstall` removes exactly what `make install` writes.
 install: all
 	install -Dm755 $(BUILD)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
 	install -Dm644 packaging/vpad.ini.example \
 		$(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
+	install -Dm644 packaging/99-vpad.rules \
+		$(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-vpad.rules
+	install -Dm644 packaging/vpad.service \
+		$(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
+	install -Dm644 packaging/vpad.sysusers \
+		$(DESTDIR)$(PREFIX)/lib/sysusers.d/vpad.conf
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/vpad
 	rm -f $(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
+	rm -f $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-vpad.rules
+	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
+	rm -f $(DESTDIR)$(PREFIX)/lib/sysusers.d/vpad.conf
 
 clean:
 	rm -rf $(BUILD)

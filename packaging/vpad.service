@@ -1,0 +1,31 @@
+# v-pad systemd user service (M4 packaging).
+#
+# Runs the daemon inside the user's session so it can create uinput pads
+# (group access via the udev rule) without root. Install through
+# `make install` (lands in $PREFIX/lib/systemd/user/) and enable with:
+#
+#   systemctl --user enable --now vpad.service
+#
+# Restart=always keeps the pads alive across crashes; the pads are
+# recreated on every start and released cleanly on stop.
+
+[Unit]
+Description=v-pad virtual gamepad slots daemon
+Documentation=https://github.com/igorxp5/v-pad
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vpad
+Restart=always
+RestartSec=2
+
+# The daemon needs /dev/uinput (group vpad) and /dev/input/event* (group
+# input); no other privileges. NoNewPrivileges is compatible with that
+# group-based access because the groups come from the account, not from
+# file capabilities.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -29,12 +29,39 @@ int source_read(struct source *src, struct gamepad_state *out)
     return src->ops->read(src, out);
 }
 
-int source_set_rumble(struct source *src, uint16_t strong, uint16_t weak)
+int source_ff_upload(struct source *src, const struct ff_effect *effect,
+                     int16_t *out_id)
 {
-    if (src == NULL || src->ops == NULL || src->ops->set_rumble == NULL) {
+    if (src == NULL || effect == NULL || out_id == NULL ||
+        src->ops == NULL) {
         return -EINVAL;
     }
-    return src->ops->set_rumble(src, strong, weak);
+    if (src->ops->ff_upload == NULL) {
+        return -ENOTSUP;
+    }
+    return src->ops->ff_upload(src, effect, out_id);
+}
+
+int source_ff_erase(struct source *src, int16_t effect_id)
+{
+    if (src == NULL || src->ops == NULL) {
+        return -EINVAL;
+    }
+    if (src->ops->ff_erase == NULL) {
+        return -ENOTSUP;
+    }
+    return src->ops->ff_erase(src, effect_id);
+}
+
+int source_ff_play(struct source *src, int16_t effect_id, bool on)
+{
+    if (src == NULL || src->ops == NULL) {
+        return -EINVAL;
+    }
+    if (src->ops->ff_play == NULL) {
+        return -ENOTSUP;
+    }
+    return src->ops->ff_play(src, effect_id, on);
 }
 
 void source_close(struct source *src)
