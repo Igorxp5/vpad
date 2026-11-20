@@ -1,0 +1,109 @@
+# v-pad example configuration.
+#
+# Install to ~/.config/vpad/vpad.ini (user service) or /etc/vpad/vpad.ini
+# (system service), or point VPAD_CONFIG at a file of your choice.
+#
+# Path precedence: --config > $VPAD_CONFIG > $XDG_CONFIG_HOME/vpad/vpad.ini
+# > ~/.config/vpad/vpad.ini > /etc/vpad/vpad.ini
+#
+# In milestone M0 the [general] and [slotN] sections are fully validated;
+# [profile:...] bodies are parsed now but applied by the mapping module in
+# M3. Unknown keys produce warnings, invalid values are fatal with
+# file/line context.
+
+[general]
+# Number of persistent virtual Xbox 360 pads (1..16).
+slots = 1
+# Logging: error, warn, info, debug, trace.
+log_level = info
+# Default binding policy for slots without an explicit [slotN] section.
+# Only first-free is implemented (M2); sticky/fixed are planned for M5.
+# auto_bind = first-free
+
+[slot1]
+bind = first-free
+# auto selects a profile by device match, falling back to [profile:generic].
+profile = auto
+
+# Optional per-device pins (used by the fixed/sticky policies, M5):
+# [device "uniq:aa:bb:cc:dd:ee:ff"]
+# slot = 1
+# profile = dualshock4
+
+[profile:xbox360]
+match = vidpid:045e:028e
+
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ
+
+[profile:dualshock4]
+match = vidpid:054c:09cc
+
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ
+lt_button = BTN_TL2
+rt_button = BTN_TR2
+
+[profile:generic]
+# Fallback based on standard evdev codes.
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ

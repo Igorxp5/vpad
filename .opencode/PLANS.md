@@ -32,6 +32,8 @@ A milestone is done only when:
 
 ## M0 — Skeleton and configuration
 
+Status: **complete** (2026-11-20).
+
 Goal: a building project with a validated configuration.
 
 - Makefile with `all`, `test`, `check`, `clean`, `install`, `uninstall`.
@@ -179,3 +181,25 @@ DSU/`uhid` protocol encoders.
 - SDL test strategy decided: use an in-repo headless SDL3 probe linked to the
   system SDL3 library. `testcontroller` and the SDL git submodule were rejected
   because they require a desktop session and a heavy vendored build.
+- 2026-11-20 — **M0 complete.** Delivered: GNU `Makefile` (`all`, `test`,
+  `check`, `clean`, `install`, `uninstall`, `probe`) with a GCC-major-16
+  toolchain guard (checks `__GNUC__ == 16` via `$(CC) -E -dM`, rejects
+  clang, falls back from `gcc-16` to `gcc` when `gcc-16` is not installed);
+  baseline warnings with `WERROR=1` → `-Werror`; all `src/` modules from
+  ARCHITECTURE §2.4 (config/log/util implemented; identity, source,
+  source_evdev, mapping, slot, policy, sink, sink_uinput, ff are stable
+  skeletons returning `-ENOSYS`); `vpad --check-config` CLI; INI parser and
+  config path resolution with the documented precedence and built-in
+  defaults (`slots = 1`); `packaging/vpad.ini.example`; `tests/` harness
+  (C unit runner + shell CLI/probe suites, exit `77` = skip) with a test
+  file per module; headless SDL3 probe `tests/tools/vpad-sdl3-probe.c`
+  (`list`/`info`/`assert` implemented, `watch`/`rumble` CLI stubs, exit
+  codes 0/1/2/77). On hosts without SDL3, `make probe` fails with a clear
+  message and probe tests skip. Verification: `make test WERROR=1` →
+  ran=55 passed=54 skipped=1 failed=0 (the one skip is the probe suite on a
+  host without SDL3).
+  New product decisions recorded in ARCHITECTURE §4.5: `VPAD_CONFIG` counts
+  as an explicit config source (missing file is fatal); `slots` range 1..16;
+  `auto_bind` key; `sticky`/`fixed` bind values parse-and-warn (runtime
+  M5); profile-name charset `[A-Za-z0-9._-]+`; profile bodies validated
+  only from M3; CLI exit codes 0/1/2.

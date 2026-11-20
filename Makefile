@@ -1,0 +1,152 @@
+# v-pad build system. GNU make only. C17, no C++.
+#
+# Toolchain: GCC major version 16 (see the guard below). Override with
+# `make CC=/path/to/gcc-16`.
+#
+# Options:
+#   make            build the vpad daemon
+#   make test       build and run the full test suite (alias: check)
+#   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
+#   make clean      remove build outputs
+#   make install    install binary and example config (PREFIX, DESTDIR)
+#   make uninstall  remove installed files
+#
+# Flags:
+#   WERROR=1   add -Werror (CI uses: make test WERROR=1)
+#   SANITIZE=1 add address/undefined sanitizers
+
+# Default to gcc-16; fall back to plain gcc when gcc-16 is not installed.
+# The toolchain guard below still rejects any compiler that is not GCC 16.
+ifeq ($(origin CC),default)
+CC := gcc-16
+endif
+ifeq ($(CC),gcc-16)
+ifeq ($(shell command -v gcc-16 2>/dev/null),)
+CC := gcc
+endif
+endif
+
+CSTD   ?= -std=c17
+WARN   ?= -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
+
+CPPFLAGS += -D_GNU_SOURCE
+CFLAGS   += $(CSTD) $(WARN) -O2 -g -MMD -MP
+LDFLAGS  +=
+LDLIBS   +=
+
+ifeq ($(WERROR),1)
+CFLAGS += -Werror
+endif
+
+ifeq ($(SANITIZE),1)
+CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer
+LDFLAGS += -fsanitize=address,undefined
+endif
+
+PREFIX  ?= /usr/local
+DESTDIR ?=
+
+BUILD := build
+
+# ---------------------------------------------------------------------------
+# Toolchain guard: $(CC) must be GCC with major version 16.
+# Checked at parse time for every goal except a pure `clean`.
+# ---------------------------------------------------------------------------
+GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
+ifneq ($(filter-out clean,$(GOALS)),)
+CC_MACROS := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null)
+CC_GNUC   := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null | \
+	sed -n 's/^\#define __GNUC__ \([0-9][0-9]*\)$$/\1/p')
+CC_CLANG  := $(findstring __clang__,$(CC_MACROS))
+ifneq ($(CC_GNUC),16)
+$(error Toolchain guard: compiler '$(CC)' does not report GCC major version \
+16 (found __GNUC__='$(CC_GNUC)'; the compiler may be missing). v-pad \
+requires GCC 16; install it or build with e.g. 'make CC=gcc-16'.)
+else ifneq ($(CC_CLANG),)
+$(error Toolchain guard: compiler '$(CC)' defines __clang__. v-pad requires \
+GCC major version 16, not clang. Build with e.g. 'make CC=gcc-16'.)
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+SRC      := $(wildcard src/*.c)
+OBJ      := $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))
+MAIN_OBJ := $(BUILD)/main.o
+LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
+
+TEST_SRC := $(wildcard tests/*.c)
+TEST_OBJ := $(patsubst tests/%.c,$(BUILD)/tests/%.o,$(TEST_SRC))
+
+PROBE    := $(BUILD)/vpad-sdl3-probe
+
+# SDL3 is optional: it is only needed by the headless probe test tool.
+PKG_CONFIG := pkg-config
+SDL3_FOUND := $(shell $(PKG_CONFIG) --exists sdl3 2>/dev/null && echo yes)
+SDL3_CFLAGS := $(shell $(PKG_CONFIG) --cflags sdl3 2>/dev/null)
+SDL3_LIBS   := $(shell $(PKG_CONFIG) --libs sdl3 2>/dev/null)
+
+# ---------------------------------------------------------------------------
+# Targets
+# ---------------------------------------------------------------------------
+.PHONY: all test check clean install uninstall probe
+
+all: $(BUILD)/vpad
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/tests:
+	mkdir -p $(BUILD)/tests
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/tests/%.o: tests/%.c | $(BUILD)/tests
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
+
+$(BUILD)/vpad: $(OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+$(BUILD)/vpad-tests: $(LIB_OBJ) $(TEST_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
+# Headless SDL3 probe used by the test suite. Requires system SDL3 via
+# pkg-config; fails early with a clear message when SDL3 is absent.
+probe:
+ifeq ($(SDL3_FOUND),yes)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $(PROBE) tests/tools/vpad-sdl3-probe.c \
+		$(SDL3_CFLAGS) $(SDL3_LIBS)
+else
+	@echo "error: pkg-config cannot find the 'sdl3' package." >&2
+	@echo "error: install the SDL3 development files (e.g. 'SDL3-devel' or" >&2
+	@echo "       'libsdl3-dev') to build $(PROBE). SDL is not vendored." >&2
+	@exit 1
+endif
+
+test: $(BUILD)/vpad $(BUILD)/vpad-tests
+ifeq ($(SDL3_FOUND),yes)
+	$(MAKE) probe
+endif
+	VPAD_BIN="$(CURDIR)/$(BUILD)/vpad" \
+	VPAD_TESTS_BIN="$(CURDIR)/$(BUILD)/vpad-tests" \
+	VPAD_PROBE_BIN="$(CURDIR)/$(PROBE)" \
+	VPAD_REPO_DIR="$(CURDIR)" \
+	sh tests/run_tests.sh
+
+check: test
+
+install: all
+	install -Dm755 $(BUILD)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
+	install -Dm644 packaging/vpad.ini.example \
+		$(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/vpad
+	rm -f $(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(OBJ:.o=.d) $(TEST_OBJ:.o=.d)

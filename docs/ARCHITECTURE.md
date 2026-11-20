@@ -33,8 +33,12 @@ See `docs/RESEARCH.md` for the evidence behind these decisions.
   (`SDL3-devel`). The SDL tests use the system SDL3 library; SDL is **not**
   vendored as a git submodule.
 
-The Makefile defaults to `CC ?= gcc-16` and must fail early if the compiler is
-not GCC major version 16.
+The Makefile defaults to `CC ?= gcc-16` and falls back to plain `gcc` when
+`gcc-16` is not installed. It must fail early if the compiler is not GCC
+major version 16. Since M0 the guard verifies `__GNUC__ == 16` (and rejects
+anything defining `__clang__`) via `$(CC) -E -dM`, so a compiler reporting a
+different major version, or not being GCC at all, stops the build with a
+clear message. `make clean` works even without a valid toolchain.
 
 ### 2.2 Mandatory flags
 
@@ -75,6 +79,12 @@ At minimum:
 
 `make test` must return a non-zero exit code if any test fails.
 
+Since M0: `make probe` fails early with a clear message when `pkg-config`
+cannot find `sdl3`; in that case `make all`/`make test` still work and the
+probe-based tests report a skip (exit `77` convention). `make install`
+currently installs the binary and the example config; the systemd unit and
+udev rules join `install` with M4.
+
 ### 2.4 Source layout
 
 ```text
@@ -103,17 +113,26 @@ At minimum:
 │   ├── ff.c / ff.h
 │   └── util.c / util.h
 ├── tests/
+│   ├── test.h
 │   ├── test_main.c
 │   ├── test_config.c
+│   ├── test_util.c
+│   ├── test_log.c
 │   ├── test_identity.c
 │   ├── test_mapping.c
 │   ├── test_policy.c
-│   ├── tools/
-│   │   └── vpad-sdl3-probe.c
-│   └── ...
+│   ├── test_slot.c
+│   ├── test_source.c
+│   ├── test_sink.c
+│   ├── test_ff.c
+│   ├── run_tests.sh
+│   ├── run_cli_tests.sh
+│   ├── run_probe_tests.sh
+│   └── tools/
+│       └── vpad-sdl3-probe.c
 └── packaging/
-    ├── vpad.service
-    ├── vpad.udev
+    ├── vpad.service          (arrives with M4)
+    ├── vpad.udev             (arrives with M4)
     └── vpad.ini.example
 ```
 
@@ -395,6 +414,41 @@ Identity precedence for a connected device:
 `vpad discover` must print all available identity candidates and the generated
 canonical key.
 
+### 4.5 M0 implementation notes
+
+Pinned down while implementing M0 (`src/config.c`, `src/main.c`):
+
+- CLI exit codes: `0` success, `1` runtime or configuration failure,
+  `2` usage error.
+- Explicit vs. implicit sources: both `--config` and `VPAD_CONFIG` are
+  explicit. If an explicit file cannot be opened, v-pad exits `1` with a
+  message naming the file. Implicit candidates (`$XDG_CONFIG_HOME`,
+  `$HOME/.config`, `/etc`) are skipped silently when absent; if none exists,
+  built-in defaults apply and an informational notice is logged.
+- Relative `XDG_CONFIG_HOME` values are ignored with a warning (XDG requires
+  absolute paths).
+- INI grammar: full-line comments start with `#` or `;`; the first `=`
+  splits key/value; empty keys or values are fatal; duplicate keys within a
+  section and duplicate `[slotN]`, `[profile:...]` or `[device "..."]`
+  sections are fatal; all fatal diagnostics carry file and 1-based line.
+- Accepted keys in M0: `[general]` `slots` (integer 1..16), `log_level`
+  (`error|warn|info|debug|trace`), `auto_bind`; `[slotN]` `bind`, `profile`;
+  `[device "..."]` `slot`, `profile`. `bind`/`auto_bind` accept
+  `first-free`, `sticky` and `fixed`; the latter two parse now, warn as not
+  yet implemented (M5) and fall back to first-free at runtime.
+- Profile names and `profile =` references must match `[A-Za-z0-9._-]+` or
+  be `auto`; a reference without a matching `[profile:...]` section is fatal
+  (validated after the whole file, so forward references are allowed).
+- `[profile:...]` bodies are parsed but their control keys are validated by
+  the mapping module in M3; `[device "..."]` bodies are parsed and their
+  `slot`/`profile` keys validated in M0.
+- Unknown keys and unknown sections warn (counted in the config's warning
+  counter and shown by `vpad --check-config`) without failing.
+- `vpad --check-config` prints the resolved path (or
+  `config file: none (built-in defaults)`), then `slots`, `log_level`,
+  `auto_bind`, one line per slot with effective bind/profile, the declared
+  profiles and device keys, and the warning count.
+
 ## 5. Virtual devices
 
 ### 5.1 Identity
@@ -629,7 +683,16 @@ Requirements:
   SDL3 or device access is unavailable.
 
 Build with `make probe` using `pkg-config sdl3`. Link the system SDL3 library;
-do not add SDL as a git submodule.
+do not add SDL as a git submodule. When SDL3 is absent the target fails with
+a clear message and probe-based tests skip (exit `77`).
+
+M0 status of the probe: argument validation runs before any SDL call, so the
+usage-error path (exit `2`) is testable everywhere. `list`, `info` and
+`assert` (count, name, GUID, VID/PID/version, `--unique`, `--json`,
+`--timeout`, and a heuristic `--xbox-mapping` check that the SDL mapping
+string places A on button 0 and X on button 2) are implemented. `watch` and
+`rumble` exist as CLI stubs that validate their arguments and report
+themselves as not implemented until M2 and M4 respectively.
 
 ### 12.3 Manual test matrix
 
