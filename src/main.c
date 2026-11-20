@@ -49,7 +49,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VPAD_VERSION "0.1.0"
+/* Release version. Overridden at build time with -DVPAD_VERSION="x.y.z"
+ * (the Makefile injects it from the VERSION file; packaging scripts and
+ * CI pass it explicitly). The fallback only applies to hand-rolled
+ * compiles that define nothing. */
+#ifndef VPAD_VERSION
+#define VPAD_VERSION "0.0.0-unknown"
+#endif
 
 /* Fixed source table: no heap allocation in the event hot path. */
 #define VPAD_MAX_SOURCES 16u

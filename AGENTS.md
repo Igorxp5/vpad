@@ -48,10 +48,11 @@ belongs to and what the next unfinished step is.
 ## Build rules
 
 - Language: C17, no C++.
-- Compiler: **GCC 16** (`gcc-16` or a compiler reporting major version 16).
+- Compiler: **GCC 12 or newer** (any GCC reporting major version >= 12;
+  clang is rejected). Override with `make CC=/path/to/gcc-16`.
 - Build system: GNU `make` only.
-- The Makefile must fail early with a clear message if the compiler is not GCC
-  major version 16.
+- The Makefile must fail early with a clear message if the compiler is not
+  GCC major version 12 or newer.
 - Keep the build warning-clean under
   `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes`.
 - CI equivalent is `make test WERROR=1`.

@@ -9,7 +9,7 @@ milestone is completed, re-scoped, or split.
 | Topic | Decision |
 | --- | --- |
 | Implementation | Userspace C daemon, `uinput` output |
-| Language / build | C17, **GCC 16**, GNU `make` |
+| Language / build | C17, **GCC >= 12**, GNU `make` |
 | Default virtual pads | 1 (`slots = 1`, configurable) |
 | Virtual pad layout | Xbox 360 compatible |
 | Binding policy | First-come-first-served, behind a `policy_ops` interface |
@@ -418,3 +418,30 @@ DSU/`uhid` protocol encoders.
   (O_RDWR correction), §5.5 (bridge semantics, fallback rules, id
   spaces), §10 (shipped packaging), §12.4 (doctor contract) and
   RESEARCH §6.3/§9 (verified uinput/ff-core/SDL3 facts).
+- 2026-11-20 — **Distribution: .deb/.rpm packaging and manual GitHub
+  release pipeline** (user-directed follow-up; no new milestone).
+  Toolchain policy relocked by the user: GCC 16 was the developer's
+  host version, not a requirement — the Makefile guard now requires
+  GCC major version >= 12 and still rejects clang (AGENTS.md, locked
+  decisions and ARCHITECTURE §2.1 updated). Version single-sourcing:
+  new root `VERSION` file; the Makefile reads it (`VERSION ?=`) and
+  injects `-DVPAD_VERSION`; `src/main.c` keeps a `0.0.0-unknown`
+  fallback; `BUILD` became overridable so packaging runs in dedicated
+  build dirs. New `packaging/build-dist.sh` (source tarball),
+  `packaging/build-deb.sh` (dpkg-deb with tar+ar fallback, postinst
+  sysusers/udevadm, MIT license as doc copyright) and
+  `packaging/build-rpm.sh` + `packaging/vpad.spec` (MIT default,
+  `-`→`~` version sanitizing, `VPAD_RPM_NODEPS` escape hatch); both
+  install under `/usr`, merge `/usr/etc` into `/etc` and rewrite the
+  unit `ExecStart` to `/usr/bin/vpad`. Artifacts go to `out/`.
+  Makefile targets `package` and `dist`. `.github/workflows/release.yml`:
+  manual `workflow_dispatch` with a `version` input → validate format,
+  refuse an existing tag, run `make test WERROR=1`, build deb (ubuntu
+  runner) + rpm/tarball (fedora container), tag `v<version>`, push,
+  publish a GitHub Release with the artifacts. New CLI tests:
+  `--version` matches the `VERSION` file, guard rejects a missing
+  compiler, per-script invalid-version rejections (exit 2) and gated
+  success builds (skip when tooling absent). Verification: `make test
+  WERROR=1` → TOTAL ran=188 passed=171 skipped=17 failed=0 (skips
+  unchanged: gated uinput/SDL tests). Decisions recorded in
+  ARCHITECTURE §2.1 and §10.3.

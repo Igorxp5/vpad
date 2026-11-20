@@ -16,7 +16,7 @@ Core decisions:
 - All virtual pads expose the **Xbox 360** layout.
 - Binding policy is modular; the first implementation is first-come-first-served.
 - Configuration is INI, overridable via `VPAD_CONFIG`.
-- Build with **GCC 16** and `make`.
+- Build with **GCC 12 or newer** and `make`.
 - C17, no C++.
 
 See `docs/RESEARCH.md` for the evidence behind these decisions.
@@ -25,7 +25,7 @@ See `docs/RESEARCH.md` for the evidence behind these decisions.
 
 ### 2.1 Required toolchain
 
-- **GCC 16** (`gcc-16`) or a compiler explicitly reporting major version 16.
+- **GCC**, major version 12 or newer (clang is rejected).
 - GNU `make`.
 - Linux kernel headers (`linux/input.h`, `linux/uinput.h`).
 - Optional: `libudev` development headers for hotplug/enumeration.
@@ -35,10 +35,13 @@ See `docs/RESEARCH.md` for the evidence behind these decisions.
 
 The Makefile defaults to `CC ?= gcc-16` and falls back to plain `gcc` when
 `gcc-16` is not installed. It must fail early if the compiler is not GCC
-major version 16. The guard verifies `__GNUC__ == 16` (and rejects
-anything defining `__clang__`) via `$(CC) -E -dM`, so a compiler reporting a
-different major version, or not being GCC at all, stops the build with a
+major version 12 or newer. The guard verifies `__GNUC__ >= 12` (and rejects
+anything defining `__clang__`) via `$(CC) -E -dM`, so a compiler reporting an
+older major version, or not being GCC at all, stops the build with a
 clear message. `make clean` works even without a valid toolchain.
+
+(GCC 16 was the developer's host compiler; the user relaxed the floor to
+12 on 2026-11-20 so distro toolchains work unchanged.)
 
 ### 2.2 Mandatory flags
 
@@ -92,9 +95,13 @@ and installed by `make install` (§10.1).
 ```text
 .
 ├── Makefile
+├── VERSION                 (release version, single source of truth)
+├── LICENSE                 (MIT)
 ├── AGENTS.md
 ├── README.md
 ├── .gitignore
+├── .github/
+│   └── workflows/release.yml   (manual release pipeline, §10.3)
 ├── .opencode/
 │   └── PLANS.md
 ├── docs/
@@ -139,7 +146,11 @@ and installed by `make install` (§10.1).
     ├── 99-vpad.rules         (udev fallback classification + group access)
     ├── vpad.service          (systemd user service)
     ├── vpad.sysusers         (sysusers group definition)
-    └── vpad.ini.example
+    ├── vpad.ini.example
+    ├── build-dist.sh         (source tarball, §10.3)
+    ├── build-deb.sh          (.deb builder, §10.3)
+    ├── build-rpm.sh          (.rpm builder, §10.3)
+    └── vpad.spec             (RPM spec, §10.3)
 ```
 
 ## 3. Runtime architecture
@@ -1072,6 +1083,52 @@ user in the `vpad`/`input` groups) is future work.
 `make install DESTDIR=… [PREFIX=…]` stages binary, example config, udev
 rule, user unit and sysusers file; `make uninstall` removes exactly
 those paths (covered by the CLI test suite round trip).
+
+### 10.3 Distro packages and release pipeline
+
+The release version is single-sourced from the root `VERSION` file. The
+Makefile reads it (`VERSION ?=`, overridable via command line or
+environment) and injects `-DVPAD_VERSION="…"` into every translation
+unit, so `vpad --version` and the package metadata always agree.
+
+Packaging scripts (all POSIX `sh`, artifacts land in `out/`, directory
+overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
+`3` missing tooling):
+
+- `packaging/build-dist.sh VERSION` — source tarball
+  `out/vpad-<VERSION>.tar.gz` (top dir `vpad-<VERSION>/`, only tracked
+  sources).
+- `packaging/build-deb.sh VERSION` — `make install DESTDIR=…
+  PREFIX=/usr` into a staging tree, then `dpkg-deb --build` (fallback:
+  manual `debian-binary` + `control.tar.gz` + `data.tar.gz` via `ar`).
+  `postinst` runs `systemd-sysusers` and reloads udev rules; the MIT
+  `LICENSE` ships as `/usr/share/doc/vpad/copyright`.
+- `packaging/build-rpm.sh VERSION` — runs `rpmbuild -bb
+  packaging/vpad.spec` against the dist tarball. `vpad.spec` defaults
+  to `License: MIT` (overridable via `vpad_license`), requires
+  `systemd-devel` so the udev hotplug backend is compiled in, and
+  emits debug subpackages. RPM `Version` may not contain `-`, so the
+  version's first `-` suffix is mapped to `~` for RPM while the
+  tarball keeps the original name; `VPAD_RPM_NODEPS=1` skips build-
+  dependency checks (used by the gated tests on bare hosts).
+
+Both packages install under `/usr` (unlike the `make install` default
+`/usr/local`): the example config is relocated from `$(PREFIX)/etc` to
+`/etc/vpad` and the shipped user unit's `ExecStart` is rewritten to
+`/usr/bin/vpad`. Package builds use dedicated build directories
+(`BUILD ?= build`, e.g. `build/pkg-deb`) so they never clobber the
+developer tree with a different `-DVPAD_VERSION`.
+
+Release pipeline (`.github/workflows/release.yml`, GitHub Actions):
+triggered **manually** (`workflow_dispatch`) with a `version` input;
+validates the version format, refuses an existing `v<version>` tag,
+runs `make test WERROR=1`, builds the `.deb` (ubuntu runner), the
+`.rpm` and source tarball (fedora container), then creates and pushes
+the annotated tag `v<version>` and publishes a GitHub Release with the
+artifacts attached. Packaging scripts are covered by the CLI test
+suite: invalid-version rejections always run, successful package
+builds run when `dpkg-deb`/`ar`/`rpmbuild` are available and skip
+otherwise.
 
 ## 11. Steam integration
 

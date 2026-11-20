@@ -1,16 +1,25 @@
 # vpad build system. GNU make only. C17, no C++.
 #
-# Toolchain: GCC major version 16 (see the guard below). Override with
-# `make CC=/path/to/gcc-16`.
+# Toolchain: GCC major version 12 or newer (see the guard below). Override
+# with `make CC=/path/to/gcc-16`.
 #
 # Options:
 #   make            build the vpad daemon
 #   make test       build and run the full test suite (alias: check)
 #   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
+#   make package    build .deb and .rpm packages into out/ (needs dpkg-deb
+#                   and/or rpmbuild; see packaging/build-*.sh)
+#   make dist       build a source tarball into out/
 #   make clean      remove build outputs
 #   make install    install binary, example config, udev rules, systemd
 #                   user service and sysusers file (PREFIX, DESTDIR)
 #   make uninstall  remove installed files
+#
+# Variables:
+#   VERSION     release version; read from the VERSION file unless
+#               overridden (command line or environment). Injected into
+#               the binary as -DVPAD_VERSION.
+#   BUILD       build directory (default: build)
 #
 # Flags:
 #   WERROR=1   add -Werror (CI uses: make test WERROR=1)
@@ -30,7 +39,7 @@ endif
 CSTD   ?= -std=c17
 WARN   ?= -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
 
-CPPFLAGS += -D_GNU_SOURCE
+CPPFLAGS += -D_GNU_SOURCE -DVPAD_VERSION=\"$(VERSION)\"
 CFLAGS   += $(CSTD) $(WARN) -O2 -g -MMD -MP
 LDFLAGS  +=
 LDLIBS   +=
@@ -47,10 +56,16 @@ endif
 PREFIX  ?= /usr/local
 DESTDIR ?=
 
-BUILD := build
+# Release version: read from the VERSION file unless overridden on the
+# command line or in the environment (`make VERSION=1.2.3`). Injected into
+# the binary so `vpad --version` and the package metadata always match.
+VERSION_FILE := $(shell sed -n '1p' VERSION 2>/dev/null)
+VERSION ?= $(if $(VERSION_FILE),$(VERSION_FILE),0.0.0-unknown)
+
+BUILD ?= build
 
 # ---------------------------------------------------------------------------
-# Toolchain guard: $(CC) must be GCC with major version 16.
+# Toolchain guard: $(CC) must be GCC with major version >= 12.
 # Checked at parse time for every goal except a pure `clean`.
 # ---------------------------------------------------------------------------
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
@@ -59,13 +74,17 @@ CC_MACROS := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null)
 CC_GNUC   := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null | \
 	sed -n 's/^\#define __GNUC__ \([0-9][0-9]*\)$$/\1/p')
 CC_CLANG  := $(findstring __clang__,$(CC_MACROS))
-ifneq ($(CC_GNUC),16)
-$(error Toolchain guard: compiler '$(CC)' does not report GCC major version \
-16 (found __GNUC__='$(CC_GNUC)'; the compiler may be missing). vpad \
-requires GCC 16; install it or build with e.g. 'make CC=gcc-16'.)
-else ifneq ($(CC_CLANG),)
+CC_MIN_OK := $(shell \
+	[ -n '$(CC_GNUC)' ] && [ '$(CC_GNUC)' -ge 12 ] 2>/dev/null && echo yes)
+ifneq ($(CC_CLANG),)
 $(error Toolchain guard: compiler '$(CC)' defines __clang__. vpad requires \
-GCC major version 16, not clang. Build with e.g. 'make CC=gcc-16'.)
+GCC (major version 12 or newer), not clang. Build with e.g. \
+'make CC=gcc-16'.)
+else ifneq ($(CC_MIN_OK),yes)
+$(error Toolchain guard: compiler '$(CC)' does not report GCC major \
+version 12 or newer (found __GNUC__='$(CC_GNUC)'; the compiler may be \
+missing). vpad requires GCC 12+; install it or build with e.g. \
+'make CC=gcc-16'.)
 endif
 endif
 
@@ -100,7 +119,7 @@ endif
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-.PHONY: all test check clean install uninstall probe fake-source
+.PHONY: all test check clean install uninstall probe fake-source package dist
 
 all: $(BUILD)/vpad
 
@@ -176,6 +195,17 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/lib/udev/rules.d/99-vpad.rules
 	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	rm -f $(DESTDIR)$(PREFIX)/lib/sysusers.d/vpad.conf
+
+# Distribution packages. The scripts do their own staged builds (in
+# dedicated build directories under $(BUILD)/) and write artifacts to
+# out/. Each needs its tooling (dpkg-deb or binutils ar; rpmbuild) and
+# fails with a clear message when it is missing.
+package:
+	sh packaging/build-deb.sh $(VERSION)
+	sh packaging/build-rpm.sh $(VERSION)
+
+dist:
+	sh packaging/build-dist.sh $(VERSION)
 
 clean:
 	rm -rf $(BUILD)

@@ -16,7 +16,8 @@ evidence in `docs/RESEARCH.md`.
 
 ## Build
 
-Requires GNU `make` and **GCC 16** (the build fails early otherwise).
+Requires GNU `make` and **GCC 12 or newer** (the build fails early
+otherwise).
 
 ```sh
 make                 # builds build/vpad
@@ -44,6 +45,21 @@ The daemon user must be in the `vpad` group (uinput access) and the
 ```sh
 systemctl --user enable --now vpad.service
 ```
+
+## Packaging and releases
+
+```sh
+make package   # build .deb and .rpm into out/ (needs dpkg-deb and rpmbuild)
+make dist      # build the source tarball into out/
+```
+
+The scripts `packaging/build-deb.sh`, `packaging/build-rpm.sh` and
+`packaging/build-dist.sh` accept a version argument (default: the
+`VERSION` file). The GitHub **Release** workflow is triggered manually
+from the Actions tab with a version input (e.g. `1.0.0`): it runs the
+full test suite, builds the `.deb`, `.rpm` and source tarball, tags the
+repository `v<version>` and publishes a GitHub Release with the
+artifacts attached. See `docs/ARCHITECTURE.md` §10.3.
 
 ## Usage
 
@@ -78,4 +94,5 @@ Config precedence: `--config` > `$VPAD_CONFIG` >
 - `tests/` unit tests, CLI integration tests, test tools
   (`vpad-fake-source`, headless `vpad-sdl3-probe` SDL3 verification)
 - `packaging/` example config, `99-vpad.rules` udev rules,
-  `vpad.service` systemd user unit, `vpad.sysusers` group definition
+  `vpad.service` systemd user unit, `vpad.sysusers` group definition,
+  `.deb`/`.rpm`/tarball build scripts and `vpad.spec`

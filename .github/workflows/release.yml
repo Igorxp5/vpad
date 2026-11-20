@@ -1,0 +1,134 @@
+# Manual release pipeline.
+#
+# Trigger: Actions tab -> "Release" -> Run workflow, with a version input
+# (e.g. 1.0.0). The workflow validates the version, runs the full test
+# suite, builds .deb / .rpm / source-tarball artifacts for that version,
+# tags the repo v<version>, and publishes a GitHub Release with the
+# artifacts attached.
+#
+# Toolchain: the Makefile guard requires GCC >= 12; ubuntu-latest and
+# fedora:latest both ship a new enough GCC.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (e.g. 1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Validate version input
+        id: check
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.]+)?$'; then
+              echo "invalid version '$v' (expected e.g. 1.2.3 or 1.2.3-rc1)" >&2
+              exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Refuse to re-create an existing tag
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+              echo "tag v$VERSION already exists; refusing to release" >&2
+              exit 1
+          fi
+
+  test:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
+      - name: Full test suite
+        run: make test WERROR=1
+
+  package-deb:
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
+      - name: Build .deb
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: sh packaging/build-deb.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: out/*.deb
+
+  package-rpm:
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: dnf -y install git gcc make rpm-build systemd-devel pkgconf-pkg-config
+      - uses: actions/checkout@v4
+      - name: Build .rpm and source tarball
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: sh packaging/build-rpm.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: |
+            out/*.rpm
+            out/*.tar.gz
+
+  release:
+    needs: [validate, test, package-deb, package-rpm]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag the release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "vpad v$VERSION"
+          git push origin "v$VERSION"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*"
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" \
+              artifacts/*.deb artifacts/*.rpm artifacts/*.tar.gz \
+              --title "vpad v$VERSION" \
+              --generate-notes \
+              --verify-tag

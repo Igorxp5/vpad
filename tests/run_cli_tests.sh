@@ -667,5 +667,119 @@ else
     skip "example config validates" "example file not found"
 fi
 
+# --- release version wiring -----------------------------------------------------
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/VERSION" ]; then
+    want_version=$(sed -n '1p' "$REPO_DIR/VERSION")
+    check "--version reports the VERSION file" 0 "vpad $want_version" \
+        "$VPAD" --version
+    check "toolchain guard rejects a missing compiler" 2 "Toolchain guard" \
+        make -C "$REPO_DIR" CC=definitely-missing-gcc all
+else
+    skip "--version reports the VERSION file" "repo VERSION file not found"
+    skip "toolchain guard rejects a missing compiler" "repo dir unavailable"
+fi
+
+# --- packaging scripts ----------------------------------------------------------
+# Success paths build real packages with a scratch version into a temp
+# out/ dir; they skip when the packaging tooling is absent. Error paths
+# (invalid version) run without any tooling because validation happens
+# first in every script.
+if [ -n "$REPO_DIR" ]; then
+    pkgout="$tmp/pkgout"
+
+    check "build-dist.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/build-dist.sh" "1..x"
+    tarball=$(VPAD_OUT_DIR="$pkgout" \
+        sh "$REPO_DIR/packaging/build-dist.sh" 0.0.1-test 2>/dev/null | \
+        tail -n 1)
+    if [ -n "$tarball" ] && [ -f "$tarball" ] && \
+       tar -tzf "$tarball" 2>/dev/null | grep -q '^vpad-0.0.1-test/Makefile$'; then
+        ok "build-dist.sh produces a versioned source tarball"
+    else
+        bad "build-dist.sh produces a versioned source tarball (out: $tarball)"
+    fi
+
+    check "build-deb.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/build-deb.sh" "not a version"
+    if command -v dpkg-deb >/dev/null 2>&1 || \
+       { command -v ar >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; }; then
+        deb=$(VPAD_OUT_DIR="$pkgout" VPAD_PKG_BUILD_DIR="$tmp/pkgdeb" \
+              sh "$REPO_DIR/packaging/build-deb.sh" 0.0.1-test 2>/dev/null | \
+              tail -n 1)
+        if [ -n "$deb" ] && [ -f "$deb" ]; then
+            ok "build-deb.sh produces a .deb"
+            if command -v dpkg-deb >/dev/null 2>&1; then
+                listing=$(dpkg-deb -c "$deb" 2>/dev/null)
+                unit=$(dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | \
+                      tar -xzO ./usr/lib/systemd/user/vpad.service 2>/dev/null)
+            else
+                mkdir -p "$tmp/debx"
+                listing=$( (cd "$tmp/debx" && ar x "$deb" && \
+                            tar -tzf data.tar.gz) 2>/dev/null)
+                unit=$( (cd "$tmp/debx" && tar -xzO \
+                        ./usr/lib/systemd/user/vpad.service < data.tar.gz) \
+                        2>/dev/null)
+            fi
+            if printf '%s' "$listing" | grep -q '^\./\?usr/bin/vpad' && \
+               printf '%s' "$listing" | grep -q 'etc/vpad/vpad.ini.example' && \
+               printf '%s' "$listing" | grep -q 'lib/systemd/user/vpad.service' && \
+               printf '%s' "$listing" | grep -q 'lib/sysusers.d/vpad.conf' && \
+               printf '%s' "$unit" | grep -q '^ExecStart=/usr/bin/vpad$'; then
+                ok ".deb stages the /usr layout and fixes the unit ExecStart"
+            else
+                bad ".deb stages the /usr layout and fixes the unit ExecStart"
+            fi
+        else
+            bad "build-deb.sh produces a .deb"
+        fi
+    else
+        skip "build-deb.sh produces a .deb" "no dpkg-deb and no ar fallback"
+        skip ".deb stages the /usr layout and fixes the unit ExecStart" \
+            "no dpkg-deb and no ar fallback"
+    fi
+
+    check "build-rpm.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/build-rpm.sh" "bad_version!"
+    if command -v rpmbuild >/dev/null 2>&1; then
+        rpm_file=$(VPAD_OUT_DIR="$pkgout" VPAD_RPM_NODEPS=1 \
+            sh "$REPO_DIR/packaging/build-rpm.sh" 0.0.1-test 2>/dev/null | \
+            head -n 1)
+        if [ -n "$rpm_file" ] && [ -f "$rpm_file" ]; then
+            ok "build-rpm.sh produces an RPM"
+            if command -v rpm >/dev/null 2>&1; then
+                listing=$(rpm -qlp "$rpm_file" 2>/dev/null)
+                info=$(rpm -qiplp "$rpm_file" 2>/dev/null)
+                if printf '%s' "$listing" | grep -q '^/usr/bin/vpad$' && \
+                   printf '%s' "$listing" | grep -q '^/etc/vpad/vpad.ini.example$' && \
+                   printf '%s' "$listing" | grep -q '^/usr/lib/systemd/user/vpad.service$' && \
+                   printf '%s' "$info" | grep -q 'License.*MIT'; then
+                    ok "RPM carries /usr layout, config and MIT license"
+                else
+                    bad "RPM carries /usr layout, config and MIT license"
+                fi
+            else
+                skip "RPM carries /usr layout, config and MIT license" \
+                    "rpm query tool unavailable"
+            fi
+        else
+            bad "build-rpm.sh produces an RPM"
+        fi
+    else
+        skip "build-rpm.sh produces an RPM" "rpmbuild unavailable"
+    fi
+else
+    skip "build-dist.sh rejects an invalid version" "repo dir unavailable"
+    skip "build-dist.sh produces a versioned source tarball" \
+        "repo dir unavailable"
+    skip "build-deb.sh rejects an invalid version" "repo dir unavailable"
+    skip "build-deb.sh produces a .deb" "repo dir unavailable"
+    skip ".deb stages the /usr layout and fixes the unit ExecStart" \
+        "repo dir unavailable"
+    skip "build-rpm.sh rejects an invalid version" "repo dir unavailable"
+    skip "build-rpm.sh produces an RPM" "repo dir unavailable"
+    skip "RPM carries /usr layout, config and MIT license" \
+        "repo dir unavailable"
+fi
+
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"
 [ "$failed" -eq 0 ]

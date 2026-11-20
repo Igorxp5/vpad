@@ -23,7 +23,7 @@ Requirements captured so far:
 - Support per-controller mapping from physical buttons/axes to virtual Xbox 360
   controls.
 - Target both ordinary desktop Linux and SteamOS/Steam Deck.
-- Implement in C and build with **GCC 16** and `make`.
+- Implement in C and build with **GCC 12 or newer** and `make`.
 
 ## 2. Linux input stack summary
 
