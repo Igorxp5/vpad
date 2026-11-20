@@ -27,6 +27,22 @@ make probe           # headless SDL3 probe; needs system SDL3 via pkg-config
 
 ## Install
 
+### From a GitHub Release
+
+Prebuilt `.deb` and `.rpm` packages for each release are published on
+the [Releases](https://github.com/Igorxp5/vpad/releases) page:
+
+```sh
+sudo apt install ./vpad_<version>_amd64.deb     # Debian, Ubuntu, SteamOS
+sudo dnf install ./vpad-<version>.x86_64.rpm    # Fedora
+```
+
+The packages install the daemon under `/usr`; their install scripts
+create the `vpad` group (sysusers) and reload the udev rules
+automatically.
+
+### From source
+
 ```sh
 sudo make install                  # PREFIX=/usr/local by default
 sudo systemd-sysusers              # creates the 'vpad' group
@@ -86,13 +102,3 @@ Config precedence: `--config` > `$VPAD_CONFIG` >
 `$XDG_CONFIG_HOME/vpad/vpad.ini` > `~/.config/vpad/vpad.ini` >
 `/etc/vpad/vpad.ini`. With no config file, built-in defaults apply
 (`slots = 1`). See `packaging/vpad.ini.example`.
-
-## Layout
-
-- `src/` daemon modules (config, log, util, sink/sink_uinput, slot,
-  source/source_evdev, mapping, identity, policy, hotplug, ipc, ff)
-- `tests/` unit tests, CLI integration tests, test tools
-  (`vpad-fake-source`, headless `vpad-sdl3-probe` SDL3 verification)
-- `packaging/` example config, `99-vpad.rules` udev rules,
-  `vpad.service` systemd user unit, `vpad.sysusers` group definition,
-  `.deb`/`.rpm`/tarball build scripts and `vpad.spec`

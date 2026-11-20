@@ -445,3 +445,20 @@ DSU/`uhid` protocol encoders.
   WERROR=1` → TOTAL ran=188 passed=171 skipped=17 failed=0 (skips
   unchanged: gated uinput/SDL tests). Decisions recorded in
   ARCHITECTURE §2.1 and §10.3.
+- 2026-11-20 — **Repository maintenance batch.** `PLANS.md` moved from
+  `.opencode/` to `docs/PLAN.md` (all references updated). Build outputs
+  reorganized: objects and `.d` files under `build/objects/` (mirroring
+  `src/` and `tests/`), binaries under `build/bin/` (ARCHITECTURE §2.3).
+  `src/` grouped into feature layers mirroring the architecture chapters:
+  `core/` (main, log, util), `config/`, `physical/` (source, source_evdev,
+  hotplug, mapping), `virtual/` (sink, sink_uinput, identity, ff),
+  `binding/` (slot, policy), `control/` (ipc); includes are self-
+  describing via one `-Isrc` (ARCHITECTURE §2.4). New CI workflow
+  `.github/workflows/ci.yml`: `on: push` runs `make test WERROR=1`; runs
+  for non-tip commits of a push skip themselves (compared against the
+  push payload's `head_commit`), a branch-scoped concurrency group with
+  `cancel-in-progress` cancels runs superseded by newer pushes; tag
+  pushes ignored. README: `Layout` section removed, installing from the
+  GitHub Releases page documented as the alternative to `make install`.
+  Verification: `make test WERROR=1` → TOTAL ran=188 passed=171
+  skipped=17 failed=0.
