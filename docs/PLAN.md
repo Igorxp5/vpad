@@ -329,7 +329,7 @@ DSU/`uhid` protocol encoders.
   udev-only, read-only probe assumption).
 - 2026-11-20 — **M3 follow-up: daemon query socket (orchestrator
   decision closing the live-bindings gap inside M3).** Delivered:
-  `ipc` module (`src/ipc.h/.c`) implementing a versioned (v1)
+  `ipc` module (`src/control/ipc.h/.c`) implementing a versioned (v1)
   line-oriented status protocol over an AF_UNIX SOCK_STREAM listener,
   served from the single epoll loop (no threads, fixed request/response
   buffers, no heap); `[general] socket = <abs path>|none` config key +
@@ -425,7 +425,7 @@ DSU/`uhid` protocol encoders.
   GCC major version >= 12 and still rejects clang (AGENTS.md, locked
   decisions and ARCHITECTURE §2.1 updated). Version single-sourcing:
   new root `VERSION` file; the Makefile reads it (`VERSION ?=`) and
-  injects `-DVPAD_VERSION`; `src/main.c` keeps a `0.0.0-unknown`
+  injects `-DVPAD_VERSION`; `src/core/main.c` keeps a `0.0.0-unknown`
   fallback; `BUILD` became overridable so packaging runs in dedicated
   build dirs. New `packaging/build-dist.sh` (source tarball),
   `packaging/build-deb.sh` (dpkg-deb with tar+ar fallback, postinst

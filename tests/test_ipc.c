@@ -1,7 +1,7 @@
 /* test_ipc.c - unit tests for the query-socket protocol and server/client
  * (docs/ARCHITECTURE.md §4.6). Deterministic: AF_UNIX sockets in a temp
  * directory, status snapshots built in memory. No uinput, no daemon. */
-#include "ipc.h"
+#include "control/ipc.h"
 #include "test.h"
 
 #include <errno.h>

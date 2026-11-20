@@ -11,9 +11,9 @@
 #ifndef VPAD_MAPPING_H
 #define VPAD_MAPPING_H
 
-#include "config.h"
-#include "identity.h"
-#include "source.h"
+#include "config/config.h"
+#include "virtual/identity.h"
+#include "physical/source.h"
 
 #include <stddef.h>
 #include <stdint.h>

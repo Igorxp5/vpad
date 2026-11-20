@@ -3,10 +3,10 @@
 #ifndef VPAD_SLOT_H
 #define VPAD_SLOT_H
 
-#include "config.h"
-#include "ff.h"
-#include "sink.h"
-#include "source.h"
+#include "config/config.h"
+#include "virtual/ff.h"
+#include "virtual/sink.h"
+#include "physical/source.h"
 
 struct vpad_slot {
     struct vpad_slot_config cfg;

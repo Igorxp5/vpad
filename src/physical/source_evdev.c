@@ -10,8 +10,8 @@
  * The event hot path never allocates: events are decoded into the
  * pre-allocated src->batch buffer.
  */
-#include "source_evdev.h"
-#include "log.h"
+#include "physical/source_evdev.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <fcntl.h>

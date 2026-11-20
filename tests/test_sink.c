@@ -1,8 +1,8 @@
 /* test_sink.c - sink module: dispatcher contract, uinput creation
  * error paths (deterministic), and a full create/verify/emit/destroy
  * integration test that skips (exit 77) when /dev/uinput is not usable. */
-#include "sink.h"
-#include "sink_uinput.h"
+#include "virtual/sink.h"
+#include "virtual/sink_uinput.h"
 #include "test.h"
 
 #include <dirent.h>

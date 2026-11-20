@@ -5,8 +5,8 @@
 #ifndef VPAD_IPC_H
 #define VPAD_IPC_H
 
-#include "config.h"
-#include "identity.h"
+#include "config/config.h"
+#include "virtual/identity.h"
 
 #include <stdbool.h>
 #include <stddef.h>

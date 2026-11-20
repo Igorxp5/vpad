@@ -1,7 +1,7 @@
 /* slot.c - slot manager (pad creation/shutdown and binding). */
-#include "slot.h"
-#include "sink_uinput.h"
-#include "log.h"
+#include "binding/slot.h"
+#include "virtual/sink_uinput.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <stdlib.h>

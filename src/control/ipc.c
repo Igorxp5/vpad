@@ -1,8 +1,8 @@
 /* ipc.c - daemon query socket and the live-status protocol.
  * The wire format is pinned in docs/ARCHITECTURE.md §4.6. Fixed buffers
  * only: the daemon event loop performs no heap allocation here. */
-#include "ipc.h"
-#include "log.h"
+#include "control/ipc.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <fcntl.h>

@@ -7,9 +7,9 @@
  * pre-parsed at config load time, so mapping_apply() only compares fixed
  * integers and never allocates (event hot path).
  */
-#include "mapping.h"
-#include "log.h"
-#include "util.h"
+#include "physical/mapping.h"
+#include "core/log.h"
+#include "core/util.h"
 
 #include <errno.h>
 #include <string.h>

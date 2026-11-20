@@ -1,7 +1,7 @@
 /* test_identity.c - identity module: key grammar parsing, glob
  * matching, per-scheme matching against a live device, and canonical key
  * precedence. Pure and deterministic. */
-#include "identity.h"
+#include "virtual/identity.h"
 #include "test.h"
 
 #include <errno.h>

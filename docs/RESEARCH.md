@@ -280,7 +280,7 @@ Reference:
 
 ### 6.3 uinput creation facts
 
-Used by `src/sink_uinput.c`. Sources: `include/uapi/linux/uinput.h`, the
+Used by `src/virtual/sink_uinput.c`. Sources: `include/uapi/linux/uinput.h`, the
 kernel uinput documentation and the host checks noted below.
 
 - `/dev/uinput` requires write access for setup ioctls and event
@@ -317,7 +317,7 @@ kernel uinput documentation and the host checks noted below.
 
 ### 6.4 evdev source handling facts
 
-Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
+Used by `src/physical/source_evdev.c` and `src/physical/hotplug.c`. Sources:
 `include/uapi/linux/input.h`, the kernel `Documentation/input/input.rst`
 (evdev interface) description and the host checks noted below.
 
@@ -374,7 +374,7 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
 
 ### 6.5 Identity and symbolic code name facts
 
-Used by `src/identity.c`, `src/config.c` and `src/mapping.c`.
+Used by `src/virtual/identity.c`, `src/config/config.c` and `src/physical/mapping.c`.
 
 - Kernel code aliases (host check 2026-11-20,
   `/usr/include/linux/input-event-codes.h`): `BTN_A`/`BTN_B`/`BTN_X`/`BTN_Y`
@@ -410,7 +410,7 @@ Used by `src/identity.c`, `src/config.c` and `src/mapping.c`.
 
 ### 6.6 AF_UNIX query-socket facts
 
-Used by `src/ipc.c` (docs/ARCHITECTURE.md §4.6). Host checks on this
+Used by `src/control/ipc.c` (docs/ARCHITECTURE.md §4.6). Host checks on this
 machine (kernel 7.3.3, tmpfs under `/tmp`), 2026-11-20:
 
 - `connect()` to an existing but dead socket endpoint (a socket file
@@ -625,8 +625,8 @@ SDL3 (3.2 API):
   `FF_RUMBLE` through evdev `EVIOCSFF`, so SDL rumble on a vpad goes
   through the daemon's FF bridge.
 
-Status: implemented (`src/ff.c`, `src/sink_uinput.c`,
-`src/source_evdev.c`). The hazard of unanswered uploads blocking apps
+Status: implemented (`src/virtual/ff.c`, `src/virtual/sink_uinput.c`,
+`src/physical/source_evdev.c`). The hazard of unanswered uploads blocking apps
 for up to 30 s is closed: every slot's uinput fd is polled in the
 daemon's epoll loop and each request is answered immediately. The
 deterministic suite covers translation/bridge behavior with fake

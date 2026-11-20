@@ -8,7 +8,7 @@
 #ifndef VPAD_FF_H
 #define VPAD_FF_H
 
-#include "source.h"
+#include "physical/source.h"
 
 #include <stdbool.h>
 #include <stdint.h>

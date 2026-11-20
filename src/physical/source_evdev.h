@@ -3,9 +3,9 @@
 #ifndef VPAD_SOURCE_EVDEV_H
 #define VPAD_SOURCE_EVDEV_H
 
-#include "config.h"
-#include "mapping.h"
-#include "source.h"
+#include "config/config.h"
+#include "physical/mapping.h"
+#include "physical/source.h"
 
 #include <linux/input.h>
 #include <stdbool.h>

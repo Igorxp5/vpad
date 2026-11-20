@@ -1,7 +1,7 @@
 /* test_policy.c - policy module: first-free selection, binding,
  * removal and slot exhaustion. Uses the deterministic fake sink backend
  * (no syscalls). sticky/fixed are not implemented yet. */
-#include "policy.h"
+#include "binding/policy.h"
 #include "test.h"
 
 #include <errno.h>

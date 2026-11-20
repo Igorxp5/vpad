@@ -2,8 +2,8 @@
  * preparation, candidate classification, and deterministic fake-fd (pipe)
  * tests for batch decoding, SYN_DROPPED resync, truncated records and
  * disappearing sources. No physical devices required. */
-#include "source.h"
-#include "source_evdev.h"
+#include "physical/source.h"
+#include "physical/source_evdev.h"
 #include "test.h"
 
 #include <errno.h>

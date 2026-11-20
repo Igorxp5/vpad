@@ -107,20 +107,27 @@ and installed by `make install` (§10.1).
 │   ├── ARCHITECTURE.md
 │   └── PLAN.md
 ├── src/
-│   ├── main.c
-│   ├── config.c / config.h
-│   ├── log.c / log.h
-│   ├── identity.c / identity.h
-│   ├── source.c / source.h
-│   ├── source_evdev.c / source_evdev.h
-│   ├── hotplug.c / hotplug.h
-│   ├── mapping.c / mapping.h
-│   ├── slot.c / slot.h
-│   ├── policy.c / policy.h
-│   ├── sink.c / sink.h
-│   ├── sink_uinput.c / sink_uinput.h
-│   ├── ff.c / ff.h
-│   └── util.c / util.h
+│   ├── core/
+│   │   ├── main.c
+│   │   ├── log.c / log.h
+│   │   └── util.c / util.h
+│   ├── config/
+│   │   └── config.c / config.h
+│   ├── physical/
+│   │   ├── source.c / source.h
+│   │   ├── source_evdev.c / source_evdev.h
+│   │   ├── hotplug.c / hotplug.h
+│   │   └── mapping.c / mapping.h
+│   ├── virtual/
+│   │   ├── sink.c / sink.h
+│   │   ├── sink_uinput.c / sink_uinput.h
+│   │   ├── identity.c / identity.h
+│   │   └── ff.c / ff.h
+│   ├── binding/
+│   │   ├── slot.c / slot.h
+│   │   └── policy.c / policy.h
+│   └── control/
+│       └── ipc.c / ipc.h
 ├── tests/
 │   ├── test.h
 │   ├── test_main.c
@@ -260,8 +267,8 @@ struct policy_ops {
 The slot manager owns virtual pads; the policy only selects an index. This keeps
 future policies independent of uinput and mapping code.
 
-Two supporting shapes are pinned around these interfaces (`src/sink.h`,
-`src/slot.h`):
+Two supporting shapes are pinned around these interfaces (`src/virtual/sink.h`,
+`src/binding/slot.h`):
 
 ```c
 struct sink_config {                 /* per-pad identity + creation inputs */
@@ -287,7 +294,7 @@ backend, also the deterministic fault-injection seam used by tests),
 `slot_manager_emit_neutral()` and `slot_manager_shutdown()`.
 
 The remaining source/mapping/hotplug/policy contracts are pinned in
-`src/source_evdev.c`, `src/mapping.h`, `src/hotplug.h` and `src/policy.h`:
+`src/physical/source_evdev.c`, `src/physical/mapping.h`, `src/physical/hotplug.h` and `src/binding/policy.h`:
 
 - `source_ops.read` returns the number of completed `SYN_REPORT` batches
   consumed by one call (>= 0) or negative errno (`-EAGAIN` nothing
@@ -306,8 +313,8 @@ The remaining source/mapping/hotplug/policy contracts are pinned in
   `hotplug_fd()` for epoll registration and `hotplug_next()` decoding
   add/remove events for `/dev/input/event*` nodes.
 
-The mapping/profile contracts are pinned in `src/identity.h`,
-`src/mapping.h`, `src/config.h` and `src/source_evdev.h`:
+The mapping/profile contracts are pinned in `src/virtual/identity.h`,
+`src/physical/mapping.h`, `src/config/config.h` and `src/physical/source_evdev.h`:
 
 - `identity_parse("scheme:pattern")` / `identity_matches(ref, dev)` /
   `identity_build_canonical(dev, out_key)` implement §4.4; matching is
@@ -329,7 +336,7 @@ The mapping/profile contracts are pinned in `src/identity.h`,
   source is registered with epoll; `mapping_apply()` applies **all**
   entries matching `(type, code)` and hat-polarity rows only clear the
   hat axis when it currently holds their own polarity (composite hats).
-- The query socket (`src/ipc.h`, §4.6) is a fixed-size
+- The query socket (`src/control/ipc.h`, §4.6) is a fixed-size
   `struct ipc_server` in the daemon context plus pure protocol helpers
   (`ipc_parse_request`, `ipc_format_status`, `ipc_parse_status`) that
   serialize/parse the versioned status table over a
@@ -338,8 +345,8 @@ The mapping/profile contracts are pinned in `src/identity.h`,
   (`identity_build_canonical`) at bind time so status serving performs
   no I/O.
 
-The force feedback contracts are pinned in `src/ff.h`, `src/sink.h`,
-`src/source.h` (§5.5):
+The force feedback contracts are pinned in `src/virtual/ff.h`, `src/virtual/sink.h`,
+`src/physical/source.h` (§5.5):
 
 - `struct ff_bridge` is the per-slot effect table: a fixed
   `VPAD_FF_EFFECTS_MAX` (16) array indexed by the pad-side effect id
@@ -380,7 +387,7 @@ notice.
 
 ### 4.2 INI schema
 
-A small hand-written INI parser (`src/config.c`). Section names are
+A small hand-written INI parser (`src/config/config.c`). Section names are
 case-sensitive. Keys are case-insensitive. Unknown keys are warnings, not
 fatal errors. Invalid values are fatal with file/line context. The full
 worked example lives in `packaging/vpad.ini.example`; the schema skeleton:
@@ -436,7 +443,7 @@ Values are symbolic evdev names, never raw numbers, resolved to
   symbolic name is fatal with file/line context.
 
 Supported virtual controls (data-driven table `control_names[]` in
-`src/config.c`):
+`src/config/config.c`):
 
 - buttons: `a`, `b`, `x`, `y`, `lb`, `rb`, `back`, `start`, `guide`, `ls`, `rs`;
 - dpad: `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`;
@@ -527,8 +534,8 @@ phys, `0000:0000`) there is no canonical key (`-ENODATA`).
 
 ### 4.5 Configuration implementation notes
 
-Pinned down in the config implementation (`src/config.c`, `src/identity.c`,
-`src/mapping.c`, `src/main.c`):
+Pinned down in the config implementation (`src/config/config.c`, `src/virtual/identity.c`,
+`src/physical/mapping.c`, `src/core/main.c`):
 
 - CLI exit codes: `0` success, `1` runtime or configuration failure,
   `2` usage error.
@@ -582,8 +589,8 @@ Pinned down in the config implementation (`src/config.c`, `src/identity.c`,
 The daemon serves a read-only status table over an AF_UNIX
 `SOCK_STREAM` listener so `vpad list` (and other tools) can see the live
 slot/binding state. The wire format is versioned; the current version is
-**1** (`VPAD_IPC_PROTO_VERSION`, `src/ipc.h`). Implementation:
-`src/ipc.c`, wired into the single epoll loop in `src/main.c` — no
+**1** (`VPAD_IPC_PROTO_VERSION`, `src/control/ipc.h`). Implementation:
+`src/control/ipc.c`, wired into the single epoll loop in `src/core/main.c` — no
 threads, no heap allocation on the serving path (fixed request/response
 buffers).
 
@@ -706,8 +713,8 @@ consumers apply their own. `ff_effects_max = 16`.
 
 ### 5.4 uinput implementation notes
 
-Pinned down in the uinput implementation (`src/sink_uinput.c`, `src/slot.c`,
-`src/main.c`):
+Pinned down in the uinput implementation (`src/virtual/sink_uinput.c`, `src/binding/slot.c`,
+`src/core/main.c`):
 
 - Startup sequence: load config → create pads in slot order (slot 1
   first) → emit one full neutral state report per pad → block in an
@@ -755,8 +762,8 @@ Pinned down in the uinput implementation (`src/sink_uinput.c`, `src/slot.c`,
 
 The bridge connects FF effects uploaded by applications on a virtual pad
 to the bound physical source. Kernel-side facts are recorded in
-RESEARCH §9; this section pins the implementation (`src/ff.c`,
-`src/sink_uinput.c`, `src/source_evdev.c`, `src/slot.c`, `src/main.c`).
+RESEARCH §9; this section pins the implementation (`src/virtual/ff.c`,
+`src/virtual/sink_uinput.c`, `src/physical/source_evdev.c`, `src/binding/slot.c`, `src/core/main.c`).
 
 Effect id spaces:
 
@@ -832,7 +839,7 @@ Binding lifecycle:
 - On source removed, clear the binding but keep the virtual pad.
 - On reconnect, the controller gets the lowest free slot.
 
-Pinned in the binding implementation (`src/slot.c`, `src/policy.c`):
+Pinned in the binding implementation (`src/binding/slot.c`, `src/binding/policy.c`):
 
 - Slot index bases: the `slot_*` API (`slot_bind`, `slot_unbind`,
   `slot_emit_state`, `slot_first_free`) uses 1-based indices matching the
@@ -913,9 +920,9 @@ for this and document any limitation.
 
 ### 8.5 Source and hotplug implementation notes
 
-Pinned down in the source/hotplug implementation (`src/source_evdev.c`,
-`src/hotplug.c`,
-`src/mapping.c`, `src/main.c`):
+Pinned down in the source/hotplug implementation (`src/physical/source_evdev.c`,
+`src/physical/hotplug.c`,
+`src/physical/mapping.c`, `src/core/main.c`):
 
 - Candidate classification is capability-bitmap based, independent of udev:
   a device qualifies when it has `EV_KEY` and any gamepad button code in
@@ -961,8 +968,8 @@ Pinned down in the source/hotplug implementation (`src/source_evdev.c`,
 
 ### 8.6 Mapping profile implementation notes
 
-Pinned down in the profile implementation (`src/identity.c`, `src/config.c`,
-`src/mapping.c`, `src/source_evdev.c`, `src/main.c`):
+Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config/config.c`,
+`src/physical/mapping.c`, `src/physical/source_evdev.c`, `src/core/main.c`):
 
 - Profile selection order for one physical unit
   (`mapping_select_profile()`), evaluated after the binding policy has

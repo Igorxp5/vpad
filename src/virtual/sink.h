@@ -3,7 +3,7 @@
 #ifndef VPAD_SINK_H
 #define VPAD_SINK_H
 
-#include "source.h"
+#include "physical/source.h"
 
 #include <stddef.h>
 #include <stdint.h>

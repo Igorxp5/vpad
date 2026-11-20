@@ -3,8 +3,8 @@
 #ifndef VPAD_POLICY_H
 #define VPAD_POLICY_H
 
-#include "slot.h"
-#include "source.h"
+#include "binding/slot.h"
+#include "physical/source.h"
 
 struct policy;
 

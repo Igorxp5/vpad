@@ -2,8 +2,8 @@
  * composition, neutral emission and rollback on partial creation failure.
  * Uses a deterministic fake sink backend (no syscalls). The real-uinput
  * variant skips (exit 77) when /dev/uinput is not usable. */
-#include "slot.h"
-#include "sink_uinput.h"
+#include "binding/slot.h"
+#include "virtual/sink_uinput.h"
 #include "test.h"
 
 #include <errno.h>

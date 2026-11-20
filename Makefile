@@ -91,9 +91,9 @@ endif
 # ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
-SRC      := $(wildcard src/*.c)
+SRC      := $(wildcard src/*/*.c)
 OBJ      := $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))
-MAIN_OBJ := $(BUILD)/main.o
+MAIN_OBJ := $(BUILD)/core/main.o
 LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
 
 TEST_SRC := $(wildcard tests/*.c)
@@ -130,7 +130,8 @@ $(BUILD)/tests:
 	mkdir -p $(BUILD)/tests
 
 $(BUILD)/%.o: src/%.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
 
 $(BUILD)/tests/%.o: tests/%.c | $(BUILD)/tests
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<

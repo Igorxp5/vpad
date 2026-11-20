@@ -5,8 +5,8 @@
  * case-insensitive glob matching for string schemes, and the canonical
  * composite key with the documented precedence uniq > path > vidpid.
  */
-#include "identity.h"
-#include "util.h"
+#include "virtual/identity.h"
+#include "core/util.h"
 
 #include <ctype.h>
 #include <errno.h>

@@ -4,10 +4,10 @@
  * devices, no heap, no timing. The round-trip integration test drives a
  * real uinput pad through upload/erase ioctls from a forked child and
  * skips (exit 77) when /dev/uinput is not usable. */
-#include "ff.h"
-#include "sink.h"
-#include "sink_uinput.h"
-#include "source.h"
+#include "virtual/ff.h"
+#include "virtual/sink.h"
+#include "virtual/sink_uinput.h"
+#include "physical/source.h"
 #include "test.h"
 
 #include <dirent.h>

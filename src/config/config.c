@@ -11,9 +11,9 @@
  *     keys, symbolic evdev names, comma lists, hat polarity, match tokens
  *     and per-axis/per-trigger options.
  */
-#include "config.h"
-#include "mapping.h"
-#include "util.h"
+#include "config/config.h"
+#include "physical/mapping.h"
+#include "core/util.h"
 
 #include <ctype.h>
 #include <errno.h>

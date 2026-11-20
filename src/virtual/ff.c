@@ -8,8 +8,8 @@
  *
  * Fixed-size state, no heap allocation in the event hot path (AGENTS.md).
  */
-#include "ff.h"
-#include "log.h"
+#include "virtual/ff.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <string.h>

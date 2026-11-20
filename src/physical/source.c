@@ -1,5 +1,5 @@
 /* source.c - source dispatchers. */
-#include "source.h"
+#include "physical/source.h"
 
 #include <errno.h>
 #include <string.h>

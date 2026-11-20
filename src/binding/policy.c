@@ -1,7 +1,7 @@
 /* policy.c - binding policies. first-free is implemented (§6.1);
  * sticky/fixed are not implemented yet and would use the same interface. */
-#include "policy.h"
-#include "log.h"
+#include "binding/policy.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <string.h>

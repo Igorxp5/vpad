@@ -23,18 +23,18 @@
  *   1  runtime or configuration failure
  *   2  usage error
  */
-#include "config.h"
-#include "hotplug.h"
-#include "identity.h"
-#include "ipc.h"
-#include "log.h"
-#include "mapping.h"
-#include "policy.h"
-#include "sink.h"
-#include "sink_uinput.h"
-#include "slot.h"
-#include "source.h"
-#include "source_evdev.h"
+#include "config/config.h"
+#include "physical/hotplug.h"
+#include "virtual/identity.h"
+#include "control/ipc.h"
+#include "core/log.h"
+#include "physical/mapping.h"
+#include "binding/policy.h"
+#include "virtual/sink.h"
+#include "virtual/sink_uinput.h"
+#include "binding/slot.h"
+#include "physical/source.h"
+#include "physical/source_evdev.h"
 
 #include <dirent.h>
 #include <errno.h>

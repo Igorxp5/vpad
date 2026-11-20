@@ -1,7 +1,7 @@
 /* test_config.c - config module: defaults, INI parsing, error reporting,
  * path precedence. Deterministic: uses fresh temp dirs and explicit env. */
-#include "config.h"
-#include "log.h"
+#include "config/config.h"
+#include "core/log.h"
 #include "test.h"
 
 #include <errno.h>

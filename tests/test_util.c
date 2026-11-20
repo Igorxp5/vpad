@@ -1,6 +1,6 @@
 /* test_util.c - util module helpers: success and error paths. */
 #include "test.h"
-#include "util.h"
+#include "core/util.h"
 
 #include <stdint.h>
 #include <string.h>

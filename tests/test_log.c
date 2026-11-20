@@ -1,5 +1,5 @@
 /* test_log.c - logger level mapping and threshold behavior. */
-#include "log.h"
+#include "core/log.h"
 #include "test.h"
 
 #include <string.h>

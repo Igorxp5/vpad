@@ -1,5 +1,5 @@
 /* log.c - leveled logger implementation. */
-#include "log.h"
+#include "core/log.h"
 
 #include <stdarg.h>
 #include <stdio.h>

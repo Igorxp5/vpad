@@ -1,5 +1,5 @@
 /* sink.c - sink dispatchers. */
-#include "sink.h"
+#include "virtual/sink.h"
 
 #include <errno.h>
 

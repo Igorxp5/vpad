@@ -2,7 +2,7 @@
  * event decoding and filtering, queue behavior and shutdown. Deterministic:
  * the inotify backend is forced explicitly, so the test does not depend on
  * udev or on the host's /dev/input contents. */
-#include "hotplug.h"
+#include "physical/hotplug.h"
 #include "test.h"
 
 #include <errno.h>

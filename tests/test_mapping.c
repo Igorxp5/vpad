@@ -3,8 +3,8 @@
  * and per-trigger scaling, hat polarity composition, digital triggers and
  * profile auto-selection. Deterministic: config profiles are hand-built
  * in memory, no filesystem or devices required. */
-#include "config.h"
-#include "mapping.h"
+#include "config/config.h"
+#include "physical/mapping.h"
 #include "test.h"
 
 #include <errno.h>

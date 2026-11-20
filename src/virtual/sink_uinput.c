@@ -10,10 +10,10 @@
  *
  * Verified kernel API facts used here are recorded in docs/RESEARCH.md §6.3.
  */
-#include "sink_uinput.h"
-#include "ff.h"
-#include "log.h"
-#include "source.h"
+#include "virtual/sink_uinput.h"
+#include "virtual/ff.h"
+#include "core/log.h"
+#include "physical/source.h"
 
 #include <errno.h>
 #include <fcntl.h>

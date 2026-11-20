@@ -6,8 +6,8 @@
  * for /dev/input/event* nodes; everything else (by-id/by-path symlinks,
  * js/mouse nodes, other subsystems) is filtered out.
  */
-#include "hotplug.h"
-#include "log.h"
+#include "physical/hotplug.h"
+#include "core/log.h"
 
 #include <errno.h>
 #include <fcntl.h>

@@ -4,7 +4,7 @@
 #ifndef VPAD_SINK_UINPUT_H
 #define VPAD_SINK_UINPUT_H
 
-#include "sink.h"
+#include "virtual/sink.h"
 
 #include <stdbool.h>
 

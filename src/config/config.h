@@ -8,8 +8,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "identity.h"
-#include "log.h"
+#include "virtual/identity.h"
+#include "core/log.h"
 
 #define VPAD_MAX_SLOTS 16u
 #define VPAD_NAME_MAX 64u

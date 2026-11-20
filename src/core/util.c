@@ -1,5 +1,5 @@
 /* util.c - shared helpers implementation. */
-#include "util.h"
+#include "core/util.h"
 
 #include <ctype.h>
 #include <errno.h>
