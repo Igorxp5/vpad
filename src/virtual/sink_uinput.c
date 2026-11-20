@@ -30,6 +30,13 @@
 /* Data-driven capability tables (AGENTS.md: keep tables data-driven). */
 static const unsigned int ev_bits[] = { EV_KEY, EV_ABS, EV_FF };
 
+/* FF types the pad accepts uploads for. The kernel rejects uploads of
+ * effect types the device does not advertise with -EINVAL (ff-core.c
+ * input_ff_upload; the only compat conversion is FF_RUMBLE from
+ * FF_PERIODIC), so the bridge's constant -> rumble translation is only
+ * reachable when FF_CONSTANT is advertised here (docs/RESEARCH.md §9). */
+static const unsigned int ff_bits[] = { FF_RUMBLE, FF_CONSTANT };
+
 /* Indexed by enum vpad_button_bit; order must match source.h. */
 static const unsigned int key_codes[] = {
     BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR,
@@ -141,10 +148,12 @@ static int uinput_create(struct sink *snk, const struct sink_config *cfg)
             goto fail;
         }
     }
-    rc = ioctl_step(fd, UI_SET_FFBIT, bit_arg(FF_RUMBLE),
-                    "UI_SET_FFBIT", node);
-    if (rc != 0) {
-        goto fail;
+    for (size_t i = 0; i < sizeof(ff_bits) / sizeof(ff_bits[0]); i++) {
+        rc = ioctl_step(fd, UI_SET_FFBIT, bit_arg(ff_bits[i]),
+                        "UI_SET_FFBIT", node);
+        if (rc != 0) {
+            goto fail;
+        }
     }
 
     struct uinput_setup setup;

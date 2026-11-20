@@ -2,9 +2,10 @@
  *
  * Kernel-side facts this relies on are recorded in docs/RESEARCH.md §9:
  * the uinput device reserves the pad-side effect id before the upload
- * reaches us (0..ff_effects_max-1), and ff-core only forwards effect
- * types it could not convert itself, so the types seen here are already
- * narrowed by the pad's advertised FF bits.
+ * reaches us (0..ff_effects_max-1), and the kernel rejects uploads of
+ * effect types the pad does not advertise (-EINVAL), so the types seen
+ * here are exactly the pad's advertised FF bits (FF_RUMBLE,
+ * FF_CONSTANT).
  *
  * Fixed-size state, no heap allocation in the event hot path (AGENTS.md).
  */
@@ -171,9 +172,10 @@ int ff_translate_effect(const struct ff_effect *in,
     out->trigger = in->trigger;         /* kernel-side triggers stay faithful */
     out->replay = in->replay;           /* preserve start/stop timing */
 
-    /* Rule 1: FF_RUMBLE is what the virtual pad advertises and what the
-     * kernel ff-core converts most app effects into before we ever see
-     * them (RESEARCH §9). Pass it through when the device supports it. */
+    /* Rule 1: FF_RUMBLE is what SDL-style consumers upload directly to
+     * the virtual pad (the pad advertises FF_RUMBLE and FF_CONSTANT;
+     * the kernel does no constant->rumble conversion, RESEARCH §9).
+     * Pass it through when the device supports it. */
     if (in->type == FF_RUMBLE && caps->has_ff && caps->has_rumble) {
         return fill_rumble(out, in->u.rumble.strong_magnitude,
                            in->u.rumble.weak_magnitude);

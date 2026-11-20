@@ -494,8 +494,9 @@ static int fftest_child_exec(const char *path)
     }
     int16_t rumble_id = (int16_t)e.id;
 
-    /* FF_CONSTANT: the pad advertises only FF_RUMBLE, so the kernel
-     * ff-core compat layer converts it before the upload reaches us. */
+    /* FF_CONSTANT: the pad advertises it (the kernel rejects
+     * unadvertised types), so it reaches us and the bridge converts
+     * it to rumble for the rumble-only test source. */
     memset(&e, 0, sizeof(e));
     e.type = FF_CONSTANT;
     e.id = (__s16)-1;
@@ -541,12 +542,14 @@ static int test_ff_uinput_roundtrip(void)
         SKIP("no /dev/input node appeared for the created pad");
     }
 
-    /* The pad must advertise the FF capability set (§5.2). */
+    /* The pad must advertise the FF capability set (§5.2). EVIOCGBIT
+     * returns a clamped byte count, so assert success and the bits
+     * themselves (docs/RESEARCH.md §6.4). */
     unsigned char ff_bits[16];
     memset(ff_bits, 0, sizeof(ff_bits));
-    EXPECT_EQ_INT(ioctl(ev_fd, EVIOCGBIT(EV_FF, sizeof(ff_bits)), ff_bits),
-                  (int)sizeof(ff_bits));
+    EXPECT(ioctl(ev_fd, EVIOCGBIT(EV_FF, sizeof(ff_bits)), ff_bits) >= 0);
     EXPECT(ff_bits_test(ff_bits, FF_RUMBLE));
+    EXPECT(ff_bits_test(ff_bits, FF_CONSTANT));
     close(ev_fd);
 
     struct ff_bridge b;
