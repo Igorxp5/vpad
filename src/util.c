@@ -42,6 +42,19 @@ bool util_str_ieq(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
+bool util_str_ieq_n(const char *a, const char *b, size_t n)
+{
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void util_str_lower(char *text)
 {
     if (text == NULL) {
@@ -73,5 +86,29 @@ int util_parse_u32(const char *text, uint32_t *out)
         return -1;
     }
     *out = (uint32_t)value;
+    return 0;
+}
+
+int util_parse_i32(const char *text, int32_t *out)
+{
+    if (text == NULL || out == NULL || *text == '\0') {
+        return -1;
+    }
+    /* strtol() accepts leading whitespace; reject it explicitly so the
+     * accepted grammar is an optional sign followed by digits only. */
+    if (*text != '-' && *text != '+' && !isdigit((unsigned char)*text)) {
+        return -1;
+    }
+
+    errno = 0;
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0') {
+        return -1;
+    }
+    if (value < (long)INT32_MIN || value > (long)INT32_MAX) {
+        return -1;
+    }
+    *out = (int32_t)value;
     return 0;
 }

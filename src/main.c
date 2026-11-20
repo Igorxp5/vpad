@@ -7,6 +7,11 @@
  * emits neutral on disconnect and waits on a signalfd until
  * SIGINT/SIGTERM.
  *
+ * M3 adds per-source profile selection (mapping_select_profile), the
+ * read-only `vpad discover` / `vpad list` subcommands
+ * (docs/ARCHITECTURE.md §12.1) and the daemon query socket serving the
+ * live slot/binding table over the §4.6 status protocol.
+ *
  * Exit codes:
  *   0  success
  *   1  runtime or configuration failure
@@ -14,7 +19,10 @@
  */
 #include "config.h"
 #include "hotplug.h"
+#include "identity.h"
+#include "ipc.h"
 #include "log.h"
+#include "mapping.h"
 #include "policy.h"
 #include "sink.h"
 #include "sink_uinput.h"
@@ -33,16 +41,22 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 
-#define VPAD_VERSION "0.1.0 (milestone M2)"
+#define VPAD_VERSION "0.1.0 (milestone M3)"
 
 /* Fixed source table: no heap allocation in the event hot path. */
 #define VPAD_MAX_SOURCES 16u
+
+/* Virtual pad identity (docs/ARCHITECTURE.md §5.1); mirrors slot.c. */
+#define VPAD_PAD_VENDOR      0x045eu
+#define VPAD_PAD_PRODUCT     0x028eu
+#define VPAD_PAD_VERSION_BASE 0x0114u
 
 /* epoll tags carried in epoll_event.data.u32. */
 enum ep_tag {
     EP_SIGNAL = 0,
     EP_HOTPLUG = 1,
-    EP_SOURCE = 2,                         /* EP_SOURCE + source index */
+    EP_IPC = 2,                          /* daemon query socket listener */
+    EP_SOURCE = 3,                       /* EP_SOURCE + source index */
 };
 
 /* Daemon context: the only mutable runtime state (AGENTS.md: no globals
@@ -54,8 +68,17 @@ struct daemon_ctx {
     struct source_evdev sources[VPAD_MAX_SOURCES];
     bool source_active[VPAD_MAX_SOURCES];
     struct gamepad_state last_emitted[VPAD_MAX_SOURCES];
+    /* Fixed table of config-loaded profiles, one scratch slot per source
+     * index: no heap allocation in the event hot path. */
+    struct mapping_profile profile_scratch[VPAD_MAX_SOURCES];
+    /* Canonical identity key per source table slot (§4.4), empty when the
+     * unit has no usable identity source; served to `vpad list` (§4.6). */
+    char source_key[VPAD_MAX_SOURCES][VPAD_IDENTITY_KEY_MAX];
+    struct ipc_server ipc;               /* daemon query socket (§4.6) */
+    bool ipc_active;
     const struct vpad_config *cfg;
     const char *uinput_path;               /* NULL = /dev/uinput */
+    const char *input_dir;                 /* NULL = /dev/input */
     bool run_once;                         /* create pads, emit neutral, exit */
     bool hotplug_active;
 };
@@ -64,10 +87,27 @@ static void usage(FILE *out, const char *prog)
 {
     fprintf(out,
             "usage: %s [options]\n"
+            "       %s discover [--config <path>] [--input-dir <dir>]\n"
+            "       %s list [--config <path>] [--input-dir <dir>]\n"
+            "\n"
+            "subcommands:\n"
+            "  discover            probe the input directory and report\n"
+            "                      each device's identity, candidate status\n"
+            "                      and the mapping profile that would be\n"
+            "                      chosen (read-only, never opens writes)\n"
+            "  list                show configured slots, the v-pad\n"
+            "                      virtual pads currently present and, when\n"
+            "                      the daemon's query socket is reachable,\n"
+            "                      the live source-to-slot bindings\n"
             "\n"
             "options:\n"
             "  -c, --config <path>   use this config file (must exist)\n"
             "  -C, --check-config    validate and print the effective config\n"
+            "      --input-dir <dir> evdev directory for discover/list\n"
+            "                        (default %s)\n"
+            "      --socket <path>   daemon query socket path override\n"
+            "                        ('none' disables it; default comes\n"
+            "                        from [general] socket, see the docs)\n"
             "      --once            create pads, emit neutral state,\n"
             "                        destroy them and exit 0 (test aid)\n"
             "      --uinput-path <p> uinput device node to use\n"
@@ -78,7 +118,7 @@ static void usage(FILE *out, const char *prog)
             "Config precedence: --config > $VPAD_CONFIG >\n"
             "$XDG_CONFIG_HOME/vpad/vpad.ini > ~/.config/vpad/vpad.ini >\n"
             "/etc/vpad/vpad.ini\n",
-            prog, VPAD_UINPUT_DEFAULT_PATH);
+            prog, prog, prog, "/dev/input", VPAD_UINPUT_DEFAULT_PATH);
 }
 
 /* Blocks SIGINT/SIGTERM in the whole process and installs a signalfd so
@@ -135,6 +175,7 @@ static void close_source(struct daemon_ctx *ctx, int ep_fd, unsigned int i)
     }
     source_close(src);
     ctx->source_active[i] = false;
+    ctx->source_key[i][0] = '\0';
     gamepad_state_neutral(&ctx->last_emitted[i]);
 }
 
@@ -205,6 +246,28 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
         return index;
     }
 
+    /* M3: pick the mapping profile for this unit once its slot is known
+     * (device-section profile override, then the slot reference, then
+     * auto matching). Events only flow after the epoll registration. */
+    struct vpad_device_info info;
+    source_evdev_info_from_probe(&probe, &info);
+    if (identity_build_canonical(&info, ctx->source_key[free_slot]) != 0) {
+        ctx->source_key[free_slot][0] = '\0';
+    }
+    const char *slot_ref = "auto";
+    if (index >= 0 && (uint32_t)index < ctx->cfg->slots) {
+        slot_ref = ctx->cfg->slot[(uint32_t)index].profile;
+    }
+    const char *reason = "";
+    const struct mapping_profile *prof = mapping_select_profile(
+        &ctx->profile_scratch[free_slot], ctx->cfg, slot_ref, &info, &reason);
+    if (prof == NULL) {
+        ctx->policy.ops->on_source_removed(&ctx->policy, &se->base);
+        source_close(&se->base);
+        return -EINVAL;
+    }
+    source_evdev_set_profile(se, prof);
+
     struct epoll_event ev;
     memset(&ev, 0, sizeof(ev));
     ev.events = (uint32_t)(EPOLLIN | EPOLLERR | EPOLLHUP);
@@ -220,8 +283,8 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
 
     ctx->source_active[free_slot] = true;
     gamepad_state_neutral(&ctx->last_emitted[free_slot]);
-    log_info("source '%s' (%s) bound to slot %d", probe.name, path,
-             index + 1);
+    log_info("source '%s' (%s) bound to slot %d (profile '%s': %s)",
+             probe.name, path, index + 1, prof->name, reason);
     return 0;
 }
 
@@ -311,6 +374,46 @@ static void on_hotplug_event(struct daemon_ctx *ctx, int ep_fd)
     }
 }
 
+/* --- query socket (M3, docs/ARCHITECTURE.md §4.6) --------------------------- */
+
+/* Builds the status snapshot from daemon state only (no I/O): pad identity
+ * is the deterministic §5.1 formula, bindings come from the slot manager
+ * and the per-source canonical keys captured at bind time. */
+static void build_status_snapshot(const struct daemon_ctx *ctx,
+                                  struct vpad_status_snapshot *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->n_slots = ctx->slots.n_slots;
+    for (uint32_t i = 0; i < ctx->slots.n_slots && i < VPAD_MAX_SLOTS; i++) {
+        struct vpad_status_slot *s = &out->slots[i];
+        s->index = i + 1u;
+        snprintf(s->pad_name, sizeof(s->pad_name), "v-pad Slot %u", i + 1u);
+        snprintf(s->pad_phys, sizeof(s->pad_phys), "vpad/slot%u", i + 1u);
+        s->vendor = VPAD_PAD_VENDOR;
+        s->product = VPAD_PAD_PRODUCT;
+        s->version = (uint16_t)(VPAD_PAD_VERSION_BASE + i);
+
+        const struct source *bound = ctx->slots.slots[i].bound;
+        if (bound == NULL) {
+            continue;
+        }
+        for (unsigned int j = 0; j < VPAD_MAX_SOURCES; j++) {
+            if (!ctx->source_active[j] || &ctx->sources[j].base != bound) {
+                continue;
+            }
+            s->bound = true;
+            snprintf(s->source_name, sizeof(s->source_name), "%s",
+                     bound->name);
+            const struct mapping_profile *prof = ctx->sources[j].profile;
+            snprintf(s->profile, sizeof(s->profile), "%s",
+                     (prof != NULL) ? prof->name : "(unknown)");
+            snprintf(s->identity_key, sizeof(s->identity_key), "%s",
+                     ctx->source_key[j]);
+            break;
+        }
+    }
+}
+
 /* --- event loop ---------------------------------------------------------------- */
 
 /* M2 event loop: signalfd + hotplug monitor + one fd per bound source.
@@ -356,13 +459,27 @@ static int run_event_loop(struct daemon_ctx *ctx)
         }
     }
 
-    scan_sources(ctx, ep_fd, "/dev/input");
+    if (ctx->ipc_active) {
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.u32 = (uint32_t)EP_IPC;
+        if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, ctx->ipc.fd, &ev) != 0) {
+            log_warn("registering the query socket with epoll failed: %s "
+                     "('vpad list' will only show the offline view)",
+                     strerror(errno));
+            ipc_server_close(&ctx->ipc);
+            ctx->ipc_active = false;
+        }
+    }
+
+    scan_sources(ctx, ep_fd,
+                 (ctx->input_dir != NULL) ? ctx->input_dir : "/dev/input");
 
     int exit_code = 0;
     for (;;) {
-        struct epoll_event events[1 + VPAD_MAX_SOURCES + 1u];
+        struct epoll_event events[2 + VPAD_MAX_SOURCES + 1u];
         int n = epoll_wait(ep_fd, events,
-                           (int)(1u + VPAD_MAX_SOURCES + 1u), -1);
+                           (int)(2u + VPAD_MAX_SOURCES + 1u), -1);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -389,6 +506,18 @@ static int run_event_loop(struct daemon_ctx *ctx)
             }
             if (tag == (uint32_t)EP_HOTPLUG) {
                 on_hotplug_event(ctx, ep_fd);
+                continue;
+            }
+            if (tag == (uint32_t)EP_IPC) {
+                /* One client per wakeup; concurrent clients queue in the
+                 * listen backlog and are served sequentially. */
+                struct vpad_status_snapshot snap;
+                build_status_snapshot(ctx, &snap);
+                int rc = ipc_server_serve(&ctx->ipc, &snap);
+                if (rc < 0) {
+                    log_warn("serving a query socket client failed: %s",
+                             strerror(-rc));
+                }
                 continue;
             }
             if (tag >= (uint32_t)EP_SOURCE &&
@@ -421,6 +550,235 @@ loop_done:
     return exit_code;
 }
 
+/* --- `vpad discover` / `vpad list` (M3, read-only) -------------------------- */
+
+/* Human-readable exclusion reason for a non-candidate probe, or NULL when
+ * the device would be bound. Mirrors source_evdev_is_candidate(). */
+static const char *probe_exclusion_reason(const struct evdev_probe *probe)
+{
+    if (source_evdev_is_own_pad(probe->name)) {
+        return "own v-pad virtual pad";
+    }
+    if (source_evdev_is_steam_pad(probe)) {
+        return "Steam Input virtual pad";
+    }
+    if (!source_evdev_has_joystick_bits(probe)) {
+        return "no joystick capability bits";
+    }
+    return NULL;
+}
+
+/* Probe one node read-only. Returns 0 with the probe filled, a negative
+ * errno when the node cannot be opened or is not an evdev device. */
+static int probe_node_readonly(const char *path, struct evdev_probe *probe)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        int err = errno;
+        log_warn("cannot open '%s': %s", path, strerror(err));
+        return -err;
+    }
+    int rc = source_evdev_probe_fd(fd, probe);
+    if (close(fd) != 0) {
+        log_debug("closing '%s' failed: %s", path, strerror(errno));
+    }
+    return rc;
+}
+
+/* Prints identity, candidate status and the profile that the daemon
+ * would select for this device (docs/ARCHITECTURE.md §12.1). */
+static void discover_report(const struct vpad_config *cfg, const char *path,
+                            const struct evdev_probe *probe,
+                            struct mapping_profile *scratch)
+{
+    printf("%s: '%s' bus=%u id %04x:%04x version %04x\n", path, probe->name,
+           (unsigned)probe->bustype, (unsigned)probe->vendor,
+           (unsigned)probe->product, (unsigned)probe->version);
+    if (probe->phys[0] != '\0') {
+        printf("    phys: %s\n", probe->phys);
+    }
+    if (probe->uniq[0] != '\0') {
+        printf("    uniq: %s\n", probe->uniq);
+    }
+
+    struct vpad_device_info info;
+    source_evdev_info_from_probe(probe, &info);
+    char key[VPAD_IDENTITY_KEY_MAX];
+    if (identity_build_canonical(&info, key) == 0) {
+        printf("    identity key: %s\n", key);
+    } else {
+        printf("    identity key: (no usable identity source)\n");
+    }
+
+    const struct vpad_device_config *dsec = config_match_device(cfg, &info);
+    if (dsec != NULL) {
+        printf("    device section: \"%s\"\n", dsec->key);
+    }
+
+    const char *excl = probe_exclusion_reason(probe);
+    if (excl != NULL) {
+        printf("    candidate: no (%s)\n", excl);
+        return;
+    }
+    printf("    candidate: yes\n");
+
+    /* Selection preview uses the first slot's reference: at daemon start
+     * a first-free bind lands on the first free slot. */
+    const char *slot_ref = (cfg->slots >= 1u) ? cfg->slot[0].profile : "auto";
+    const char *reason = "";
+    const struct mapping_profile *prof =
+        mapping_select_profile(scratch, cfg, slot_ref, &info, &reason);
+    if (prof != NULL) {
+        printf("    profile: '%s' (%s)\n", prof->name, reason);
+    }
+}
+
+static int cmd_discover(const struct vpad_config *cfg, const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        fprintf(stderr, "vpad: cannot open input directory '%s': %s\n", dir,
+                strerror(errno));
+        return 1;
+    }
+
+    struct mapping_profile scratch;
+    memset(&scratch, 0, sizeof(scratch));
+
+    unsigned int found = 0u;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "event", 5) != 0) {
+            continue;
+        }
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+
+        struct evdev_probe probe;
+        int rc = probe_node_readonly(path, &probe);
+        if (rc == -EACCES || rc == -EPERM) {
+            printf("%s: cannot probe (no read permission; add the user to "
+                   "the 'input' group)\n", path);
+            continue;
+        }
+        if (rc != 0) {
+            printf("%s: not an evdev device (%s)\n", path, strerror(-rc));
+            continue;
+        }
+        found++;
+        discover_report(cfg, path, &probe, &scratch);
+    }
+    closedir(d);
+
+    if (found == 0u) {
+        printf("no evdev devices found in '%s'\n", dir);
+    }
+    return 0;
+}
+
+/* Queries the running daemon over its query socket and prints the live
+ * slot/binding table (§4.6). Any unreachability is reported clearly and
+ * keeps `vpad list` at exit 0: the offline view above is still valid. */
+static void print_live_bindings(const struct vpad_config *cfg,
+                                const char *sock_override)
+{
+    const char *path = sock_override;
+    if (path == NULL) {
+        if (cfg->socket_disabled) {
+            printf("daemon: query socket disabled ('socket = none')\n");
+            return;
+        }
+        path = cfg->socket_path;
+    }
+
+    char resp[VPAD_IPC_RESP_MAX];
+    size_t len = 0u;
+    int rc = ipc_client_query(path, "status\n", resp, sizeof(resp), &len);
+    if (rc == -ENOENT || rc == -ECONNREFUSED || rc == -ENOTSOCK) {
+        printf("daemon: not reachable at '%s' (is the daemon running?); "
+               "showing the offline view only\n", path);
+        return;
+    }
+    if (rc != 0) {
+        printf("daemon: query at '%s' failed: %s\n", path, strerror(-rc));
+        return;
+    }
+
+    struct vpad_status_snapshot snap;
+    rc = ipc_parse_status(resp, &snap);
+    if (rc != 0) {
+        printf("daemon: malformed status reply at '%s' (%s)\n", path,
+               strerror(-rc));
+        return;
+    }
+
+    printf("daemon: reachable at '%s' (protocol v%u)\n", path,
+           VPAD_IPC_PROTO_VERSION);
+    for (uint32_t i = 0; i < snap.n_slots; i++) {
+        const struct vpad_status_slot *s = &snap.slots[i];
+        printf("  slot %u: pad '%s' id %04x:%04x version %04x phys '%s'\n",
+               s->index, s->pad_name, (unsigned)s->vendor,
+               (unsigned)s->product, (unsigned)s->version, s->pad_phys);
+        if (!s->bound) {
+            printf("          free (no physical source bound)\n");
+            continue;
+        }
+        printf("          bound: '%s' key %s profile '%s'\n", s->source_name,
+               (s->identity_key[0] != '\0') ? s->identity_key : "(none)",
+               s->profile);
+    }
+}
+
+static int cmd_list(const struct vpad_config *cfg, const char *dir,
+                    const char *sock_override)
+{
+    config_print(cfg, stdout);
+    fputc('\n', stdout);
+
+    unsigned int pads = 0u;
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        fprintf(stderr, "vpad: cannot open input directory '%s': %s\n", dir,
+                strerror(errno));
+    } else {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strncmp(ent->d_name, "event", 5) != 0) {
+                continue;
+            }
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+
+            struct evdev_probe probe;
+            if (probe_node_readonly(path, &probe) != 0) {
+                continue;
+            }
+            if (!source_evdev_is_own_pad(probe.name)) {
+                continue;
+            }
+            pads++;
+            unsigned int slot = 0u;
+            if (probe.version >= 0x0114u &&
+                probe.version < (uint16_t)(0x0114u + VPAD_MAX_SLOTS)) {
+                slot = (unsigned int)(probe.version - 0x0114u) + 1u;
+            }
+            printf("live pad: %s '%s' id %04x:%04x", path, probe.name,
+                   (unsigned)probe.vendor, (unsigned)probe.product);
+            if (slot != 0u) {
+                printf(" (slot %u)", slot);
+            }
+            fputc('\n', stdout);
+        }
+        closedir(d);
+    }
+    if (pads == 0u) {
+        printf("live pads: none (is the v-pad daemon running?)\n");
+    }
+    fputc('\n', stdout);
+    print_live_bindings(cfg, sock_override);
+    return 0;
+}
+
 static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
 {
     ctx->cfg = cfg;
@@ -442,8 +800,23 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
 
     int exit_code = 0;
     if (!ctx->run_once) {
+        /* Query socket for `vpad list` (§4.6). Failure is not fatal: the
+         * pads work, only the live-binding view degrades to offline. */
+        if (!cfg->socket_disabled) {
+            rc = ipc_server_open(&ctx->ipc, cfg->socket_path);
+            if (rc != 0) {
+                log_error("cannot create the query socket '%s': %s "
+                          "('vpad list' will only show the offline view)",
+                          cfg->socket_path, strerror(-rc));
+            } else {
+                ctx->ipc_active = true;
+                log_info("query socket: %s", cfg->socket_path);
+            }
+        }
+
         if (policy_init_first_free(&ctx->policy, &ctx->slots) != 0) {
             log_error("cannot initialize the binding policy");
+            ipc_server_close(&ctx->ipc);
             slot_manager_shutdown(&ctx->slots);
             return 1;
         }
@@ -460,6 +833,10 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
                  "waiting for SIGINT/SIGTERM", ctx->slots.n_slots);
         exit_code = run_event_loop(ctx);
 
+        if (ctx->ipc_active) {
+            ipc_server_close(&ctx->ipc);
+            ctx->ipc_active = false;
+        }
         hotplug_shutdown(&ctx->hotplug);
     }
 
@@ -472,6 +849,8 @@ int main(int argc, char **argv)
 {
     const char *prog = (argc > 0 && argv[0] != NULL) ? argv[0] : "vpad";
     const char *cli_config = NULL;
+    const char *cli_socket = NULL;
+    const char *subcmd = NULL;                /* discover | list */
     bool check_config = false;
     struct daemon_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -488,6 +867,20 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--check-config") == 0 ||
                    strcmp(arg, "-C") == 0) {
             check_config = true;
+        } else if (strcmp(arg, "--input-dir") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "vpad: %s requires an argument\n", arg);
+                usage(stderr, prog);
+                return 2;
+            }
+            ctx.input_dir = argv[++i];
+        } else if (strcmp(arg, "--socket") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "vpad: %s requires an argument\n", arg);
+                usage(stderr, prog);
+                return 2;
+            }
+            cli_socket = argv[++i];
         } else if (strcmp(arg, "--once") == 0) {
             ctx.run_once = true;
         } else if (strcmp(arg, "--uinput-path") == 0) {
@@ -503,8 +896,20 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--version") == 0 || strcmp(arg, "-V") == 0) {
             printf("v-pad %s\n", VPAD_VERSION);
             return 0;
-        } else {
+        } else if (arg[0] == '-') {
             fprintf(stderr, "vpad: unknown option '%s'\n", arg);
+            usage(stderr, prog);
+            return 2;
+        } else if (strcmp(arg, "discover") == 0 || strcmp(arg, "list") == 0) {
+            if (subcmd != NULL) {
+                fprintf(stderr, "vpad: more than one subcommand given "
+                                "('%s' and '%s')\n", subcmd, arg);
+                usage(stderr, prog);
+                return 2;
+            }
+            subcmd = arg;
+        } else {
+            fprintf(stderr, "vpad: unknown subcommand '%s'\n", arg);
             usage(stderr, prog);
             return 2;
         }
@@ -542,6 +947,36 @@ int main(int argc, char **argv)
     }
 
     log_set_level(cfg.log_level);
+
+    /* --socket overrides the [general] socket key (§4.6). */
+    if (cli_socket != NULL) {
+        if (strcmp(cli_socket, "none") == 0) {
+            cfg.socket_disabled = true;
+            cfg.socket_path[0] = '\0';
+        } else if (cli_socket[0] != '/' ||
+                   strlen(cli_socket) > VPAD_SOCKET_PATH_MAX) {
+            fprintf(stderr, "vpad: --socket expects an absolute path or "
+                            "'none' (maximum %d characters)\n",
+                    VPAD_SOCKET_PATH_MAX);
+            return 2;
+        } else {
+            snprintf(cfg.socket_path, sizeof(cfg.socket_path), "%s",
+                     cli_socket);
+            cfg.socket_disabled = false;
+        }
+    }
+
+    const char *input_dir =
+        (ctx.input_dir != NULL) ? ctx.input_dir : "/dev/input";
+
+    if (subcmd != NULL) {
+        if (strcmp(subcmd, "discover") == 0) {
+            return cmd_discover(&cfg, input_dir);
+        }
+        return cmd_list(&cfg, input_dir,
+                        (cli_socket != NULL && !cfg.socket_disabled)
+                            ? cfg.socket_path : NULL);
+    }
 
     if (check_config) {
         config_print(&cfg, stdout);

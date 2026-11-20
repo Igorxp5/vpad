@@ -285,6 +285,38 @@ M2 pins the remaining contracts (`src/source_evdev.c`, `src/mapping.h`,
   `hotplug_fd()` for epoll registration and `hotplug_next()` decoding
   add/remove events for `/dev/input/event*` nodes.
 
+M3 pins the mapping/profile contracts (`src/identity.h`, `src/mapping.h`,
+`src/config.h`, `src/source_evdev.h`):
+
+- `identity_parse("scheme:pattern")` / `identity_matches(ref, dev)` /
+  `identity_build_canonical(dev, out_key)` implement §4.4; matching is
+  done against a `struct vpad_device_info` filled from an `evdev_probe`
+  (`source_evdev_info_from_probe()`).
+- A `struct mapping_profile` is a flat `{entries, n_entries}` table plus
+  per-axis/per-trigger scaling. Config-loaded profiles copy their rows
+  into the profile's own `storage` array (fixed size,
+  `VCTRL_COUNT * VPAD_MAX_PROFILE_SOURCES`), so a profile object is
+  self-contained and applying events performs no allocation and no
+  string work.
+- `mapping_profile_load(out, cfg, name)` resolves a declared
+  `[profile:...]` section or the built-ins `default` / `generic`
+  (`-ENOENT` otherwise). `mapping_select_profile(scratch, cfg,
+  slot_ref, dev, &reason)` implements the full selection order of §8.6
+  and returns either the caller-owned `scratch` (a fixed per-source
+  table in the daemon context) or a static built-in.
+- `source_evdev_set_profile()` swaps the active profile before the
+  source is registered with epoll; `mapping_apply()` applies **all**
+  entries matching `(type, code)` and hat-polarity rows only clear the
+  hat axis when it currently holds their own polarity (composite hats).
+- The query socket (`src/ipc.h`, §4.6) is a fixed-size
+  `struct ipc_server` in the daemon context plus pure protocol helpers
+  (`ipc_parse_request`, `ipc_format_status`, `ipc_parse_status`) that
+  serialize/parse the versioned status table over a
+  `struct vpad_status_snapshot` built from in-memory daemon state. The
+  daemon captures each bound unit's canonical identity key
+  (`identity_build_canonical`) at bind time so status serving performs
+  no I/O.
+
 ## 4. Configuration
 
 ### 4.1 Path resolution
@@ -306,132 +338,98 @@ notice.
 
 ### 4.2 INI schema
 
-Use a simple INI parser (for example `inih`) or an equivalent small C parser.
-Section names are case-sensitive. Keys are case-insensitive. Unknown keys are
-warnings, not fatal errors. Invalid values are fatal with file/line context.
-
-Example:
+A small hand-written INI parser (`src/config.c`). Section names are
+case-sensitive. Keys are case-insensitive. Unknown keys are warnings, not
+fatal errors. Invalid values are fatal with file/line context. The full
+worked example lives in `packaging/vpad.ini.example`; the schema skeleton:
 
 ```ini
 [general]
-slots = 1
-log_level = info
-# auto_bind = first-free
+slots = 1                  # 1..16 virtual pads
+log_level = info           # error|warn|info|debug|trace
+# auto_bind = first-free   # first-free|sticky|fixed (M5 for the latter two)
+# grab_failed = skip       # skip|continue (§8.2)
 
 [slot1]
 bind = first-free
-profile = auto
+profile = auto             # auto | declared name | default | generic
 
-# Optional per-unit binding for future sticky/fixed policies:
-# [device "uniq:aa:bb:cc:dd:ee:ff"]
-# slot = 1
-# profile = dualshock4
+# Per-unit override/match (§4.4):
+# [device "vidpid:054c:09cc"]
+# profile = dualshock4     # wins over the slot profile for matching units
+# slot = 1                 # parsed now, used by sticky/fixed only (M5)
 
-[profile:xbox360]
-match = vidpid:045e:028e
-
-a = BTN_SOUTH
-b = BTN_EAST
-x = BTN_NORTH
-y = BTN_WEST
-lb = BTN_TL
-rb = BTN_TR
-back = BTN_SELECT
-start = BTN_START
-guide = BTN_MODE
-ls = BTN_THUMBL
-rs = BTN_THUMBR
-
-dpad_up = ABS_HAT0Y:-1
-dpad_down = ABS_HAT0Y:1
-dpad_left = ABS_HAT0X:-1
-dpad_right = ABS_HAT0X:1
-
+[profile:name]             # name: [A-Za-z0-9._-]+
+match = vidpid:045e:028e   # optional; comma list and/or repeated key (OR)
+a = BTN_SOUTH              # control keys, §4.3
+b = BTN_EAST, BTN_C        # lists feed one control from several codes
 left_x = ABS_X
-left_y = ABS_Y
-right_x = ABS_RX
-right_y = ABS_RY
-lt = ABS_Z
-rt = ABS_RZ
-
-[profile:dualshock4]
-match = vidpid:054c:09cc
-
-a = BTN_SOUTH
-b = BTN_EAST
-x = BTN_NORTH
-y = BTN_WEST
-lb = BTN_TL
-rb = BTN_TR
-back = BTN_SELECT
-start = BTN_START
-guide = BTN_MODE
-ls = BTN_THUMBL
-rs = BTN_THUMBR
-dpad_up = ABS_HAT0Y:-1
-dpad_down = ABS_HAT0Y:1
-dpad_left = ABS_HAT0X:-1
-dpad_right = ABS_HAT0X:1
-left_x = ABS_X
-left_y = ABS_Y
-right_x = ABS_RX
-right_y = ABS_RY
-lt = ABS_Z
-rt = ABS_RZ
-lt_button = BTN_TL2
-rt_button = BTN_TR2
-
-[profile:generic]
-# Fallback based on standard evdev codes.
-a = BTN_SOUTH
-b = BTN_EAST
-x = BTN_NORTH
-y = BTN_WEST
-lb = BTN_TL
-rb = BTN_TR
-back = BTN_SELECT
-start = BTN_START
-guide = BTN_MODE
-ls = BTN_THUMBL
-rs = BTN_THUMBR
-dpad_up = ABS_HAT0Y:-1
-dpad_down = ABS_HAT0Y:1
-dpad_left = ABS_HAT0X:-1
-dpad_right = ABS_HAT0X:1
-left_x = ABS_X
-left_y = ABS_Y
-right_x = ABS_RX
-right_y = ABS_RY
-lt = ABS_Z
-rt = ABS_RZ
+left_x_min = -4096         # per-axis/per-trigger options, §4.3
+lt_button = BTN_TL2        # digital trigger target
 ```
+
+`default` and `generic` are built-in profile names, always resolvable
+without a section; a declared `[profile:default]` or `[profile:generic]`
+shadows the built-in (with a warning). `profile =` references accept
+`auto`, a declared name or a built-in name.
 
 ### 4.3 Mapping values
 
-Values are symbolic evdev names, never raw numbers:
+Values are symbolic evdev names, never raw numbers, resolved to
+`(ev_type, code)` at config parse time (`mapping_lookup_code()`):
 
 - Buttons: `BTN_SOUTH`, `BTN_EAST`, `BTN_NORTH`, `BTN_WEST`, `BTN_TL`, etc.
-- Axes: `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`, `ABS_Z`, `ABS_RZ`.
-- Hats: `ABS_HAT0X:-1`, `ABS_HAT0X:1`, `ABS_HAT0Y:-1`, `ABS_HAT0Y:1`.
-- `none` for an unmapped control.
-- Comma-separated lists for multiple physical inputs to one virtual control:
-  `a = BTN_SOUTH, BTN_A`.
+  `BTN_A/B/X/Y` are accepted spellings: in the kernel headers they are
+  aliases of `BTN_SOUTH/EAST/NORTH/WEST` (§12 fact list, `docs/RESEARCH.md`
+  §6.5), so no alias translation happens at runtime.
+- Axes: `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`, `ABS_Z`, `ABS_RZ`,
+  `ABS_HAT0X`, `ABS_HAT0Y`, ... (lookup is case-insensitive).
+- Hats with polarity: `ABS_HAT0X:-1`, `ABS_HAT0X:1`, `ABS_HAT0Y:-1`,
+  `ABS_HAT0Y:1`. The control is pressed when `sign(value)` equals the
+  polarity.
+- `none` for an explicitly unmapped control (alone; cannot be mixed with
+  codes in one list).
+- Comma-separated lists for multiple physical inputs to one virtual
+  control: `a = BTN_SOUTH, BTN_A`. Up to 8 codes per control. An unknown
+  symbolic name is fatal with file/line context.
 
-Supported virtual controls:
+Supported virtual controls (data-driven table `control_names[]` in
+`src/config.c`):
 
 - buttons: `a`, `b`, `x`, `y`, `lb`, `rb`, `back`, `start`, `guide`, `ls`, `rs`;
 - dpad: `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`;
 - sticks: `left_x`, `left_y`, `right_x`, `right_y`;
 - triggers: `lt`, `rt` (analog) and `lt_button`, `rt_button` (digital fallback).
 
-Axis options (optional, per axis):
+Per-control source rules (validated at parse time):
+
+- `dpad_*`: an `ABS_*` source requires an explicit polarity equal to the
+  control's natural direction (`dpad_up = ABS_HAT0Y:-1`, down `:1`, left
+  `:-1`, right `:1`); a `BTN_*` source takes no polarity token and gets
+  the natural polarity implicitly (e.g. `BTN_DPAD_UP`). Two dpad controls
+  of the same hat axis with different polarities may share one code;
+  otherwise a `(type, code, polarity)` triple may only be mapped once per
+  profile — duplicates are fatal and name both controls and lines.
+- sticks: `ABS_*` sources only, no polarity token.
+- `lt`/`rt`: any source; `EV_KEY` sources act digitally (pressed -> 255,
+  released -> 0), `EV_ABS` sources are scaled.
+- `lt_button`/`rt_button`: `BTN_*` sources only; they feed the same
+  analog trigger target as `lt`/`rt`.
+- plain buttons: `BTN_*` without polarity, or `ABS_*` with an explicit
+  `:-1`/`:1` (pressed when the sign matches).
+
+Axis options (optional, per stick axis; applied in this order):
 
 ```ini
-left_x_invert = false
-left_x_min = -32768
+left_x_min = -32768        # physical input range (input clamped to it)
 left_x_max = 32767
-left_x_deadzone = 0
+left_x_invert = false      # negate after scaling (then clamp)
+left_x_deadzone = 0        # |out| <= dz -> 0, normalized units 0..32767
 ```
+
+Scaling: `out = (clamp(v, min, max) - min) * 65535 / (max - min) - 32768`
+(int64 intermediates). `min >= max` is fatal. Because the virtual range
+is asymmetric (`-32768..32767`), an inverted axis saturates at `+32767`.
 
 Trigger options:
 
@@ -440,35 +438,55 @@ lt_min = 0
 lt_max = 255
 ```
 
+Scaling: `out = (clamp(v, min, max) - min) * 255 / (max - min)`, `0..255`.
+`min >= max` is fatal. Trigger sources may be `EV_KEY` (digital: pressed
+-> 255) or `EV_ABS` (scaled).
+
 Missing physical controls map to neutral values. All virtual pads always expose
 the full Xbox 360 capability set regardless of the physical controller.
 
 ### 4.4 Device identity syntax
 
-`[device "..."]` sections use composite identity strings:
+Identity keys — used by `[device "..."]` section headers and by profile
+`match =` tokens — share one grammar (`identity_parse()`):
+`scheme:pattern` with scheme one of `uniq`, `serial`, `path`, `vidpid`,
+`name` (case-insensitive scheme; unknown scheme is fatal).
 
 ```ini
-[device "uniq:aa:bb:cc:dd:ee:ff"]
-[device "serial:ABC123"]
-[device "path:usb-0000:00:14.0-1/input0"]
-[device "vidpid:054c:09cc"]
-[device "name:DualShock 4"]
+[device "uniq:aa:bb:cc:dd:ee:ff"]     # EVIOCGUNIQ (Bluetooth MAC / driver id)
+[device "serial:ABC123"]              # USB serial: udev-only, see below
+[device "path:usb-0:1.14:*/input/event*"]  # EVIOCGPHYS
+[device "vidpid:054c:09cc"]           # EVIOCGID, normalized vvvv:pppp
+[device "name:DualShock 4"]           # EVIOCGNAME
 ```
 
-Identity precedence for a connected device:
+String schemes (`uniq`, `path`, `name`) match case-insensitively with
+the glob wildcards `*` (any run) and `?` (exactly one char); no escapes
+and no character classes. An absent identity string never matches.
+`vidpid:` requires 1..4 hex digits per part and normalizes to lowercase
+`vvvv:pppp`; matching is exact vendor/product equality.
 
-1. `uniq` (Bluetooth MAC);
-2. USB serial;
-3. physical path;
-4. VID/PID + name;
-5. session connection order.
+`serial:` reads the USB serial string, which plain evdev ioctls do not
+expose (only udev does); until a udev-backed identity source is wired
+in, a `serial:` key never matches on the evdev-only path
+(`docs/RESEARCH.md` §6.5). It is accepted by the parser so configs stay
+forward-compatible, and `vpad discover` says so.
 
-`vpad discover` must print all available identity candidates and the generated
-canonical key.
+Section matching (`config_match_device()`): among all `[device]`
+sections that match the live unit, the highest-precedence scheme wins —
+`uniq > serial > path > vidpid > name`; ties resolve to the first
+declared section. A matching section's `profile =` overrides the slot
+profile for that unit (§8.6).
 
-### 4.5 M0 implementation notes
+Canonical key (`identity_build_canonical()`, printed by
+`vpad discover`): `uniq:` if present, else `path:` if present, else
+`vidpid:`; when no identity source is available at all (no uniq, no
+phys, `0000:0000`) there is no canonical key (`-ENODATA`).
 
-Pinned down while implementing M0 (`src/config.c`, `src/main.c`):
+### 4.5 Configuration implementation notes (M0-M3)
+
+Pinned down while implementing M0-M3 (`src/config.c`, `src/identity.c`,
+`src/mapping.c`, `src/main.c`):
 
 - CLI exit codes: `0` success, `1` runtime or configuration failure,
   `2` usage error.
@@ -483,27 +501,122 @@ Pinned down while implementing M0 (`src/config.c`, `src/main.c`):
   splits key/value; empty keys or values are fatal; duplicate keys within a
   section and duplicate `[slotN]`, `[profile:...]` or `[device "..."]`
   sections are fatal; all fatal diagnostics carry file and 1-based line.
-- Accepted keys in M0: `[general]` `slots` (integer 1..16), `log_level`
-  (`error|warn|info|debug|trace`), `auto_bind`; `[slotN]` `bind`, `profile`;
-  `[device "..."]` `slot`, `profile`. `bind`/`auto_bind` accept
-  `first-free`, `sticky` and `fixed`; the latter two parse now, warn as not
-  yet implemented (M5) and fall back to first-free at runtime.
-- Accepted key added in M2: `[general] grab_failed`
-  (`skip|continue`, default `skip`) selects the behavior when `EVIOCGRAB`
-  fails on a physical source (see §8.2). Invalid values are fatal with
-  file and line, like other bad values.
+  Inside `[profile:...]`, `match` is the only key that may repeat (its
+  tokens accumulate with OR semantics).
+- Accepted keys in `[general]`: `slots` (integer 1..16), `log_level`
+  (`error|warn|info|debug|trace`), `auto_bind`
+  (`first-free|sticky|fixed` — the latter two parse, warn as not yet
+  implemented (M5) and fall back to first-free at runtime), `grab_failed`
+  (`skip|continue`, §8.2), `socket` (absolute path with at most 107
+  characters or `none`; daemon query socket, §4.6).
+- Accepted keys in `[slotN]`: `bind`, `profile`.
+- Accepted keys in `[device "..."]`: `slot` (1..16, parsed now; warns that
+  only the M5 sticky/fixed policies use it), `profile`. The section key
+  itself must parse as an identity key (§4.4) — otherwise fatal. Duplicate
+  device keys are fatal.
+- Accepted keys in `[profile:...]` (fully validated since M3):
+  `match` plus every control of §4.3 and every option of §4.3. An unknown
+  control/option key, an unknown symbolic evdev name, a bad polarity, a
+  bad match token, an out-of-range option value, `min >= max` or a
+  duplicate physical code are fatal with file/line. A declared profile
+  named `default` or `generic` shadows the built-in with a warning.
 - Profile names and `profile =` references must match `[A-Za-z0-9._-]+` or
-  be `auto`; a reference without a matching `[profile:...]` section is fatal
-  (validated after the whole file, so forward references are allowed).
-- `[profile:...]` bodies are parsed but their control keys are validated by
-  the mapping module in M3; `[device "..."]` bodies are parsed and their
-  `slot`/`profile` keys validated in M0.
+  be `auto`; `default` and `generic` are always valid references. A
+  reference with no declared section and no built-in of that name is
+  fatal (validated after the whole file, so forward references are
+  allowed).
 - Unknown keys and unknown sections warn (counted in the config's warning
   counter and shown by `vpad --check-config`) without failing.
-- `vpad --check-config` prints the resolved path (or
+- `vpad --check-config` and `vpad list` print the resolved path (or
   `config file: none (built-in defaults)`), then `slots`, `log_level`,
-  `auto_bind`, one line per slot with effective bind/profile, the declared
-  profiles and device keys, and the warning count.
+  `auto_bind`, `grab_failed`, the effective query socket
+  (`query socket = <path>` or `(disabled)`, §4.6), one line per slot with
+  effective bind/profile, the declared profiles with their match tokens
+  and mapped control counts, the built-in profile names, the device
+  sections with their slot/profile keys, and the warning count.
+
+### 4.6 Daemon query socket and the live-status protocol (M3)
+
+The daemon serves a read-only status table over an AF_UNIX
+`SOCK_STREAM` listener so `vpad list` (and other tools) can see the live
+slot/binding state. The wire format is versioned; the current version is
+**1** (`VPAD_IPC_PROTO_VERSION`, `src/ipc.h`). Implementation:
+`src/ipc.c`, wired into the single epoll loop in `src/main.c` — no
+threads, no heap allocation on the serving path (fixed request/response
+buffers).
+
+Path selection (precedence high to low):
+
+1. `--socket <path>` (CLI; `none` disables the socket);
+2. `[general] socket = <absolute path> | none` (§4.5);
+3. default: `$XDG_RUNTIME_DIR/vpad/daemon.sock` when `XDG_RUNTIME_DIR`
+   is set and absolute, `/run/vpad/daemon.sock` otherwise.
+
+Any path longer than 107 characters (`AF_UNIX sun_path` limit) is a
+fatal config error (config), `-ENAMETOOLONG` (runtime open/query).
+
+Server lifecycle:
+
+- The listener is created after the virtual pads exist and before the
+  event loop registers it with epoll. Failure logs an error naming the
+  path and the daemon continues: only the live view degrades, the pads
+  work (§8.6 offline mode).
+- Missing parent directories are created (mode 0700); the socket node is
+  `chmod`-ed to 0600 (owner-only), by path, because connect() permission
+  checks go through the directory entry.
+- `listen()` backlog 4, nonblocking listener; one client per epoll
+  wakeup, so concurrent clients are serialized (later ones wait in the
+  backlog).
+- Stale endpoints: when `bind()` fails with `EADDRINUSE`, a probe
+  `connect()` classifies the endpoint. A live listener means another
+  daemon owns the path (`-EADDRINUSE`, logged, daemon continues
+  socketless). A refused connect (dead socket file) or non-socket file
+  is unlinked and the bind retried once (host check, `docs/RESEARCH.md`
+  §6.6: both yield `ECONNREFUSED`).
+- Shutdown closes the listener and unlinks the socket file; no stray
+  sockets remain after a clean SIGINT/SIGTERM stop.
+- A client that stalls or disconnects mid-request can never block the
+  loop: `SO_RCVTIMEO`/`SO_SNDTIMEO` of 2 s bound every read and write.
+
+Wire format v1 (line-oriented text, LF line endings):
+
+- One request per connection: the verb `status` followed by `\n`, at
+  most 63 characters total. Longer requests get `error
+  request-too-long\n`; unknown verbs or empty lines get `error
+  bad-request\n`; both are followed by connection close. A client that
+  disconnects before completing a request is answered nothing and
+  ignored. The daemon survives every malformed input case.
+- The `status` reply is a header line plus exactly one line per
+  configured slot; then the server closes:
+
+  ```text
+  vpad-status 1 slots=2
+  slot=1 pad="v-pad Slot 1" id=045e:028e version=0114 phys="vpad/slot1" bound="Xbox Gamepad" profile="xbox360" key="vidpid:045e:028e"
+  slot=2 pad="v-pad Slot 2" id=045e:028e version=0115 phys="vpad/slot2" bound=none profile=none key=none
+  ```
+
+- Field order is fixed, as above. `id` and `version` are lowercase
+  4-digit hex (§5.1 identity). `pad`/`phys` are the deterministic §5.1
+  values; `bound`, `profile` and `key` describe the live binding:
+  unquoted `none` means "slot free" (for `key`: the bound unit has no
+  usable §4.4 canonical identity source).
+- Quoted values escape `"` as `\"`, `\` as `\\`, and every other byte
+  `< 0x20` or `>= 0x7F` as `\xNN` (lowercase hex); all other bytes are
+  verbatim. Parsers must reject unknown versions, out-of-order fields,
+  unknown escapes, non-sequential `slot=` numbering and trailing
+  garbage.
+- The whole reply fits a fixed 32768-byte buffer; if a snapshot could
+  not fit, the server sends `error status-too-large\n` instead.
+
+`vpad list` behavior (§8.6): it always prints the config view and the
+`/dev/input` pad scan first, then queries the socket. When reachable it
+prints `daemon: reachable at '<path>' (protocol v1)` and one line per
+slot with the current binding; when unreachable (missing socket file
+`ENOENT`, stale/dead endpoint `ECONNREFUSED`) it prints
+`daemon: not reachable at '<path>' ...` and keeps the offline view.
+Pinned exit code: `vpad list` exits **0** in both cases — the offline
+view is a valid answer; only usage errors (exit 2) and unreadable input
+directories for `discover` (exit 1) differ.
 
 ## 5. Virtual devices
 
@@ -709,9 +822,10 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   last emit (`memcmp` against the per-source last-emitted state).
 - The mapping lookup key is `(ev_type, code)`, not the code alone: evdev
   code spaces overlap (`ABS_*` vs `KEY_*`). `mapping_apply` therefore
-  takes the event type explicitly. M2 ships only the built-in default
+  takes the event type explicitly. M2 shipped only the built-in default
   profile (identity mapping of standard Xbox-like codes with clamping);
-  `mapping_profile_load` stays `-ENOSYS` until M3.
+  `mapping_profile_load` returned `-ENOSYS` until M3 implemented it
+  (§8.6).
 - Hotplug backend: a udev monitor (input subsystem filter) when v-pad is
   built with libudev (`VPAD_HAVE_UDEV`, set by the Makefile via
   pkg-config); otherwise an inotify watch of `/dev/input`
@@ -725,6 +839,61 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   `/dev/input` covers devices present before start; hotplug add/remove
   keeps the table current. `EPOLLHUP`/`EPOLLERR` or `-ENODEV` release
   the slot with a neutral emit.
+
+### 8.6 M3 implementation notes (mapping profiles)
+
+Pinned down while implementing M3 (`src/identity.c`, `src/config.c`,
+`src/mapping.c`, `src/source_evdev.c`, `src/main.c`):
+
+- Profile selection order for one physical unit
+  (`mapping_select_profile()`), evaluated after the binding policy has
+  picked the slot (the slot's `profile =` reference is what `auto` or an
+  explicit name applies to):
+
+  1. a `[device "..."]` section that matches the unit and declares
+     `profile =` wins over everything;
+  2. slot reference `auto`: the first declared profile (file order) with
+     at least one `match` token that hits the unit;
+  3. otherwise — no configured profile matched — the built-in `generic`
+     profile is used. This is the documented fallback and is *not* an
+     error; it is logged with the reason.
+  4. an explicit slot profile that fails to load logs a warning and also
+     falls back to `generic`.
+
+  The chosen profile and the decision reason are logged at bind time
+  (`bound to slot N (profile 'X': reason)`).
+- Scratch profiles live in a fixed per-source-index table in the daemon
+  context (`profile_scratch[16]`); built-ins are static const. No heap
+  allocation, no string work in `mapping_apply`.
+- `mapping_apply` applies every entry matching `(type, code)`; hat rows
+  with polarity set the hat axis to their polarity while pressed and
+  clear it only when it currently equals their own polarity, so
+  up/down/left/right button pairs compose correctly on one hat axis.
+- Built-in profiles: `default` (the M2 Xbox-like identity table) and
+  `generic` (that table plus `BTN_DPAD_*` digital d-pad rows and
+  `BTN_TL2`/`BTN_TR2` digital trigger rows). `generic` is a superset
+  table: rows for codes a device never reports simply never fire, and
+  missing controls stay neutral.
+- `vpad discover [--config F] [--input-dir DIR]` probes every
+  `event*` node in `DIR` (default `/dev/input`) read-only
+  (`O_RDONLY`; only `EVIOCG*`/`EVIOCGBIT` ioctls are used, never
+  `EVIOCGRAB`) and prints name, bus/vendor/product/version, phys, uniq,
+  the canonical identity key (§4.4), the matching `[device]` section if
+  any, candidate status with the exclusion reason, and the profile the
+  daemon would select (using the first slot's reference as the
+  representative). Non-evdev nodes are reported and skipped; exit `0`,
+  except `1` when the directory itself cannot be opened.
+- `vpad list [--config F] [--input-dir DIR] [--socket PATH]` prints the
+  effective config (as `--check-config`) plus a scan for live v-pad pads:
+  nodes whose name starts with `v-pad Slot ` and whose `EVIOCGID`
+  version is `0x0114 + (slot-1)` (§5.1). It then queries the daemon's
+  query socket (§4.6): when reachable it prints the live
+  source-to-slot bindings (pad identity, bound unit name, canonical key
+  and active profile per slot); when not reachable it prints a clear
+  `daemon: not reachable at '<path>'` note and keeps the offline view.
+  Exit code stays 0 either way (§4.6).
+- Positional subcommands are mutually exclusive and combined with the
+  global config options; unknown or duplicated subcommands exit `2`.
 
 ## 9. Errors and logging
 
@@ -810,9 +979,17 @@ No hardware required:
 
 - config path resolution and precedence;
 - INI parsing, defaults, unknown keys, invalid values, line numbers
-  (including the M2 `grab_failed` key);
-- mapping of buttons, axes, hats, triggers, inverted axes, deadzones;
-- composite identity parsing/matching;
+  (including the M2 `grab_failed` key and the M3 `[profile:...]` body
+  validation: control names, symbolic evdev codes, lists, `none`, hat
+  polarity rules, per-axis/per-trigger options, duplicate-code and
+  range errors, built-in shadowing);
+- mapping of buttons, axes, hats (raw and polarity-composed), analog and
+  digital triggers, inverted axes, min/max remapping, deadzones,
+  multi-code controls and the built-in `default`/`generic` profiles;
+- composite identity parsing, glob matching, per-scheme matching and
+  canonical key precedence (including the `serial:` udev-only rule);
+- profile selection: `auto` match order, generic fallback, explicit
+  references and the `[device]`-section override;
 - first-free policy selection, no-free-slot, disconnect/reconnect;
 - neutral state generation;
 - FF request translation logic where isolated from the kernel;
@@ -820,7 +997,14 @@ No hardware required:
 - hotplug inotify backend over a temp directory (forced backend seam);
 - evdev batch decoding, `SYN_DROPPED` resync, truncated records and
   disappearing sources through a deterministic fake fd (a non-blocking
-  pipe adopted with `source_evdev_init_fd`).
+  pipe adopted with `source_evdev_init_fd`), including reading through
+  a config-loaded custom profile (`source_evdev_set_profile`);
+- query-socket protocol v1 (§4.6): request validation, status
+  format/parse round-trips with escaping, malformed/oversized reply
+  rejection, and full server/client tests over AF_UNIX in a temp dir
+  (0600 socket mode, sequential clients, stale socket reclamation,
+  live-listener conflict, malformed/oversized/truncated requests,
+  mid-request disconnects, path-length limits).
 
 ### 12.2 Integration tests
 
@@ -856,6 +1040,21 @@ daemons against one grabbed fake source. The probe suite adds a
 daemon↔probe test: the fake source drives the virtual pad and
 `watch --name "v-pad Slot 1" --expect-changes N` asserts SDL sees the
 forwarded button/axis changes.
+
+Since M3 the CLI suite also covers the read-only subcommands without any
+hardware (`discover`/`list` over a junk input directory and a missing
+one, subcommand usage errors, query-socket config keys and the offline
+"daemon: not reachable" view) and, in the gated block, the full profile
+pipeline: a config with a `match`ing profile and a `[device]` override
+shows `bound to slot 1 (profile 'X': device section override)` in the
+daemon log, an unmatched device falls back to built-in `generic`, and
+`discover`/`list` against `/dev/input` report the live fake source's
+identity key and chosen profile and the daemon's live `v-pad Slot 1`
+pad respectively. The gated block also covers the query socket: the
+daemon reclaims a stale socket file placed at its `--socket` path,
+`vpad list --socket` prints the live binding table over the running
+daemon's socket, and a clean SIGTERM shutdown leaves no socket file
+behind.
 
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.
@@ -927,5 +1126,7 @@ observed. `rumble` remains a CLI stub until M4.
 - `uhid` output backend for DS4/DualSense/Switch Pro identity, motion and
   touchpads.
 - Per-application profiles.
-- Control CLI/GUI (`vpad list`, `vpad discover`, `vpad doctor`, `vpad reload`).
+- Control CLI/GUI (`vpad doctor`, `vpad reload`); `vpad list` and
+  `vpad discover` exist since M3, with live source-to-slot bindings
+  served by the §4.6 query socket.
 - Persistent virtual devices across daemon restarts via a small kernel sink.

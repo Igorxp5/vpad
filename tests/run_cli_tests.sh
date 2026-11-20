@@ -131,6 +131,107 @@ printf '[general]\nslots = 1\nbogus_key = 7\n' > "$tmp/unknown.ini"
 check "unknown key warns without failing" 0 "unknown key 'bogus_key'" \
     "$VPAD" --check-config --config "$tmp/unknown.ini"
 
+# --- M3: profile bodies, device sections and subcommands ----------------------
+printf '[profile:p]\na = NOT_A_CODE\n' > "$tmp/badcode.ini"
+check "unknown evdev code in profile fails" 1 "unknown evdev code" \
+    "$VPAD" --check-config --config "$tmp/badcode.ini"
+
+printf '[profile:p]\nmatch = magic:foo\n' > "$tmp/badmatch.ini"
+check "unknown match scheme fails" 1 "invalid match 'magic:foo'" \
+    "$VPAD" --check-config --config "$tmp/badmatch.ini"
+
+printf '[device "not-a-key"]\nprofile = auto\n' > "$tmp/baddev.ini"
+check "invalid device key fails" 1 "invalid device key 'not-a-key'" \
+    "$VPAD" --check-config --config "$tmp/baddev.ini"
+
+printf '[profile:p]\ndpad_up = ABS_HAT0Y\n' > "$tmp/badhat.ini"
+check "hat axis without polarity fails" 1 "explicit polarity" \
+    "$VPAD" --check-config --config "$tmp/badhat.ini"
+
+printf '[profile:p]\na = BTN_A\nb = BTN_SOUTH\n' > "$tmp/dupsrc.ini"
+check "duplicate physical code across controls fails" 1 "mapped twice" \
+    "$VPAD" --check-config --config "$tmp/dupsrc.ini"
+
+printf '[profile:p]\nleft_x_min = 5\nleft_x_max = 4\n' > "$tmp/badrange.ini"
+check "inverted axis range fails" 1 "must be less than max" \
+    "$VPAD" --check-config --config "$tmp/badrange.ini"
+
+cat > "$tmp/m3.ini" <<'EOF'
+[general]
+slots = 2
+
+[profile:fakes]
+match = vidpid:1234:5678, name:vpad FakeSource *
+a = BTN_A
+dpad_up = BTN_DPAD_UP
+left_x = ABS_X
+left_x_deadzone = 500
+lt_button = BTN_TL2
+
+[device "name:vpad FakeSource *"]
+profile = fakes
+EOF
+check "full M3 profile config validates" 0 "profile 'fakes': match =" \
+    "$VPAD" --check-config --config "$tmp/m3.ini"
+check "M3 config prints device sections" 0 \
+    "device \"name:vpad FakeSource *\": slot = 0, profile = fakes" \
+    "$VPAD" --check-config --config "$tmp/m3.ini"
+
+# Subcommand usage errors (no devices needed).
+check "unknown subcommand exits 2" 2 "unknown subcommand" "$VPAD" bogus
+check "two subcommands exit 2" 2 "more than one subcommand" \
+    "$VPAD" discover list
+check "missing --input-dir value exits 2" 2 "requires an argument" \
+    "$VPAD" discover --input-dir
+check "--help mentions discover and list" 0 "discover" "$VPAD" --help
+out=$("$VPAD" --help 2>&1)
+if printf '%s' "$out" | grep -qF "list "; then
+    ok "--help documents the list subcommand"
+else
+    bad "--help documents the list subcommand; output: $out"
+fi
+
+# discover/list over a junk input dir (non-evdev files) and a missing dir.
+mkdir -p "$tmp/junkinput"
+printf 'junk' > "$tmp/junkinput/event0"
+printf 'junk' > "$tmp/junkinput/event1"
+check "discover on non-evdev files exits 0 with notes" 0 \
+    "not an evdev device" "$VPAD" discover --input-dir "$tmp/junkinput"
+check "discover on missing dir exits 1" 1 "cannot open input directory" \
+    "$VPAD" discover --input-dir "$tmp/no-such-input-dir"
+check "list with no live pads exits 0" 0 "live pads: none" \
+    "$VPAD" list --input-dir "$tmp/junkinput"
+check "list prints configured slots" 0 "slot 1: bind = first-free" \
+    "$VPAD" list --config "$tmp/good.ini" --input-dir "$tmp/junkinput"
+
+# --- M3: query socket config keys and the offline/daemon views -----------------
+printf '[general]\nslots = 1\nsocket = none\n' > "$tmp/nosock.ini"
+check "list honors socket = none" 0 "query socket disabled" \
+    "$VPAD" list --config "$tmp/nosock.ini" --input-dir "$tmp/junkinput"
+check "check-config shows socket = none" 0 "query socket = (disabled)" \
+    "$VPAD" --check-config --config "$tmp/nosock.ini"
+check "list reports an unreachable daemon clearly" 0 \
+    "not reachable at '$tmp/no-daemon.sock'" \
+    "$VPAD" list --socket "$tmp/no-daemon.sock" --input-dir "$tmp/junkinput"
+out=$(XDG_RUNTIME_DIR="$tmp/runtimedir" "$VPAD" list --input-dir "$tmp/junkinput" 2>&1)
+if printf '%s' "$out" | grep -qF \
+    "not reachable at '$tmp/runtimedir/vpad/daemon.sock'"; then
+    ok "default socket path derives from XDG_RUNTIME_DIR"
+else
+    bad "default socket path derives from XDG_RUNTIME_DIR; output: $out"
+fi
+printf '[general]\nslots = 1\nsocket = relative/sock\n' > "$tmp/badsock.ini"
+check "relative socket path fails" 1 "absolute path" \
+    "$VPAD" --check-config --config "$tmp/badsock.ini"
+check "--socket requires an argument" 2 "requires an argument" \
+    "$VPAD" list --socket
+out=$("$VPAD" --help 2>&1)
+if printf '%s' "$out" | grep -qF -- "--socket"; then
+    ok "--help documents --socket"
+else
+    bad "--help documents --socket; output: $out"
+fi
+
 # --- M1 runtime: virtual pad lifecycle ----------------------------------------
 printf '[general]\nslots = 2\n' > "$tmp/two.ini"
 
@@ -216,6 +317,18 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
         "needs a writable /dev/uinput and vpad-fake-source"
     skip "grab_failed=continue reads a contended device" \
         "needs a writable /dev/uinput and vpad-fake-source"
+    skip "auto profile selection logs the chosen profile" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "discover reports identity and chosen profile" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "list finds the live virtual pad" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "list shows live bindings from the running daemon" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "stale query socket is reclaimed and replaced by the listener" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "query socket removed on daemon shutdown" \
+        "needs a writable /dev/uinput and vpad-fake-source"
 else
     printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m2.ini"
 
@@ -285,6 +398,85 @@ else
     wait "$fake2" 2>/dev/null
     kill -TERM "$m2b" 2>/dev/null
     wait "$m2b" 2>/dev/null
+
+    # --- M3: profile selection, discover and list ------------------------------
+    # A stale socket file at the requested path must be reclaimed.
+    touch "$tmp/m3d.sock"
+    # Device-section `profile =` override wins over the slot's auto.
+    "$VPAD" --config "$tmp/m3.ini" --socket "$tmp/m3d.sock" \
+        >"$tmp/m3a.log" 2>&1 &
+    m3a=$!
+    sleep 0.5
+    "$FAKE_SRC" --name "vpad FakeSource M3" --duration 6 --press-at 2 \
+        >"$tmp/fake3.log" 2>&1 &
+    fake3=$!
+    if wait_log "$tmp/m3a.log" \
+        "bound to slot 1 (profile 'fakes': device section override)" 20; then
+        ok "device-section profile override is applied at bind time"
+    else
+        bad "device-section profile override is applied at bind time; log: $(cat "$tmp/m3a.log")"
+    fi
+
+    # discover (read-only) reports identity, candidate status and the
+    # profile the daemon would choose for the live fake source.
+    out=$("$VPAD" discover --config "$tmp/m3.ini" --input-dir /dev/input 2>&1)
+    if printf '%s' "$out" | grep -qF "'vpad FakeSource M3'" && \
+       printf '%s' "$out" | grep -qF "candidate: yes" && \
+       printf '%s' "$out" | grep -qF "identity key: vidpid:1234:5678" && \
+       printf '%s' "$out" | grep -qF "profile: 'fakes'"; then
+        ok "discover reports identity and the chosen profile"
+    else
+        bad "discover reports identity and the chosen profile; output: $out"
+    fi
+
+    # list finds the daemon's live virtual pads by name and version.
+    out=$("$VPAD" list --config "$tmp/m3.ini" --socket "$tmp/m3d.sock" \
+        --input-dir /dev/input 2>&1)
+    if printf '%s' "$out" | grep -qF "live pad:" && \
+       printf '%s' "$out" | grep -qF "'v-pad Slot 1' id 045e:028e (slot 1)"; then
+        ok "list finds the live virtual pad"
+    else
+        bad "list finds the live virtual pad; output: $out"
+    fi
+
+    # The daemon reclaimed the pre-created stale socket file and now
+    # listens on it.
+    if grep -qF "query socket: $tmp/m3d.sock" "$tmp/m3a.log" && \
+       [ -S "$tmp/m3d.sock" ]; then
+        ok "stale query socket is reclaimed and replaced by the listener"
+    else
+        bad "stale query socket is reclaimed and replaced by the listener; log: $(cat "$tmp/m3a.log")"
+    fi
+
+    # `vpad list` queries the live daemon over the socket and shows the
+    # current source-to-slot binding.
+    if printf '%s' "$out" | grep -qF \
+        "daemon: reachable at '$tmp/m3d.sock'" && \
+       printf '%s' "$out" | grep -qF "bound: 'vpad FakeSource M3'" && \
+       printf '%s' "$out" | grep -qF "key vidpid:1234:5678" && \
+       printf '%s' "$out" | grep -qF "profile 'fakes'"; then
+        ok "list shows live bindings from the running daemon"
+    else
+        bad "list shows live bindings from the running daemon; output: $out"
+    fi
+
+    wait "$fake3" 2>/dev/null
+    kill -TERM "$m3a" 2>/dev/null
+    wait "$m3a" 2>/dev/null
+
+    # Clean shutdown: the socket file is gone (no stray sockets).
+    if [ ! -e "$tmp/m3d.sock" ]; then
+        ok "query socket removed on daemon shutdown"
+    else
+        bad "query socket removed on daemon shutdown; file still present"
+    fi
+
+    # auto without any configured profile falls back to built-in generic.
+    if grep -qF "bound to slot 1 (profile 'generic'" "$tmp/m2a.log"; then
+        ok "auto with no matching profile falls back to built-in generic"
+    else
+        bad "auto with no matching profile falls back to built-in generic; log: $(cat "$tmp/m2a.log")"
+    fi
 fi
 
 # --- M1 packaging: udev fallback rule ------------------------------------------

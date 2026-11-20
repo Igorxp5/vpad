@@ -124,6 +124,11 @@ Goal: heterogeneous physical controllers map correctly to the Xbox 360 layout.
 - Per-unit `[device "..."]` overrides and composite identity parsing.
 - `vpad discover` prints identity candidates and the chosen key.
 - `vpad list` prints slots, names, IDs and current binding.
+  (Decision, 2026-11-20, orchestrator: close the live-bindings gap fully
+  inside M3 with a daemon query socket — AF_UNIX listener in the epoll
+  loop, versioned line-oriented status protocol (ARCHITECTURE §4.6),
+  `vpad list` queries it and falls back to an explicit offline view
+  when the daemon is not reachable. Implemented; see the progress log.)
 
 Tests:
 
@@ -276,3 +281,82 @@ DSU/`uhid` protocol encoders.
   ARCHITECTURE §4.5 (`grab_failed`), §6.1 (index bases), §8.5
   (classification rule, resync semantics, change-coalesced full-state
   emit, hotplug backend choice) and RESEARCH §6.4.
+- 2026-11-20 — **M3 complete.** Delivered: `identity` module implemented
+  (scheme grammar `uniq|serial|path|vidpid|name`, case-insensitive glob
+  with `*`/`?`, vidpid normalization, per-scheme matching, canonical key
+  `uniq > path > vidpid` with `-ENODATA` when no source exists;
+  `serial:` parsed but never matches on the evdev-only path — documented
+  limitation); `config` fully validates `[profile:...]` bodies (control
+  table, symbolic evdev names resolved at parse time, comma lists,
+  `none`, per-control-class polarity rules, duplicate `(type, code,
+  polarity)` detection naming both controls and lines, per-axis
+  `invert/min/max/deadzone` and per-trigger `min/max` with range checks)
+  and `[device "..."]` identity keys (precedence `uniq > serial > path >
+  vidpid > name`, first-declared wins ties; `slot =` parsed, warns
+  M5-only); built-in profiles `default` (M2 table) and `generic`
+  (superset: `BTN_DPAD_*` digital d-pad + `BTN_TL2`/`BTN_TR2` digital
+  triggers), shadowable by declared sections with a warning;
+  `mapping_profile_load(out, cfg, name)` + `mapping_select_profile()`
+  implementing device-override → auto-match → generic-fallback →
+  explicit-with-fallback (reason logged at bind time); per-source
+  fixed-table profile scratch in the daemon context (no heap, no string
+  work in the hot path); `mapping_apply` applies all entries matching
+  `(type, code)` and composes hat polarity correctly (clear-if-equal
+  release); axis/trigger scaling via int64 linear rescale; new CLI
+  subcommands `vpad discover` (read-only `O_RDONLY` probe per node:
+  identity fields, canonical key, matching device section, candidate
+  status + exclusion reason, chosen profile; exit 1 only on unreadable
+  dir) and `vpad list` (effective config + live `v-pad Slot N` pad scan
+  by name/version, explicit note that live bindings need daemon IPC —
+  deferred); `--input-dir DIR` seam for both. New/updated tests:
+  identity parse/glob/match/canonical + errors; config profile/device
+  success + error paths incl. CLI-level validation; mapping built-in
+  shapes, generic hat composition + digital triggers, symbolic lookup,
+  declared-profile loading, scaling (invert/min/max/deadzone),
+  multi-code lists, selection order + device override; source custom-
+  profile pipe test + `info_from_probe`; util `str_ieq_n`/`parse_i32`;
+  CLI subcommand usage + discover/list over junk/missing dirs, gated
+  M3 integration (device-override log, generic fallback log, discover
+  identity/profile, live pad listing). Verification: `make test
+  WERROR=1` → TOTAL ran=132 passed=121 skipped=11 failed=0 (skips: 2
+  real-uinput unit tests, 8 gated CLI fake-source tests, probe suite —
+  this host has no writable `/dev/uinput`, no SDL3, no libudev).
+  Decisions recorded in ARCHITECTURE §3.4 (M3 contracts), §4.2-§4.5
+  (full config/profile/identity schema) and §8.6 (selection order,
+  discover/list semantics), RESEARCH §6.5 (kernel alias facts, serial
+  udev-only, read-only probe assumption).
+- 2026-11-20 — **M3 follow-up: daemon query socket (orchestrator
+  decision closing the live-bindings gap inside M3).** Delivered:
+  `ipc` module (`src/ipc.h/.c`) implementing a versioned (v1)
+  line-oriented status protocol over an AF_UNIX SOCK_STREAM listener,
+  served from the single epoll loop (no threads, fixed request/response
+  buffers, no heap); `[general] socket = <abs path>|none` config key +
+  `--socket` CLI override; default path
+  `$XDG_RUNTIME_DIR/vpad/daemon.sock`, fallback `/run/vpad/daemon.sock`;
+  socket created 0600 (chmod by path — RESEARCH §6.6 host quirk),
+  parent dir auto-created (0700), stale endpoints (dead socket file or
+  non-socket file, both `ECONNREFUSED` on probe connect) unlinked and
+  rebound, live listener yields `-EADDRINUSE` and the daemon continues
+  socketless with a clear error; clean unlink+close on shutdown;
+  `SO_RCVTIMEO`/`SO_SNDTIMEO` 2 s so stalled or half-closed clients
+  cannot block the loop; oversized/unknown requests answered with
+  `error ...` lines. `vpad list` now prints the live slot table
+  (pad identity, bound unit name + canonical key + active profile)
+  when reachable and an explicit `daemon: not reachable at '<path>'`
+  offline view otherwise, exit 0 pinned in both cases. Per-source
+  canonical identity keys captured at bind time into the daemon ctx.
+  New tests: `tests/test_ipc.c` (8 cases: request validation, format/
+  parse round-trips with escaping, 9 malformed-reply cases, ENOSPC,
+  AF_UNIX roundtrip + 0600 + sequential clients + unlink-on-close,
+  stale/non-socket reclamation, live-listener conflict, bad/oversized/
+  truncated requests, overlong paths); config socket-key success/error
+  cases; CLI: socket keys, `--socket` usage errors, offline "not
+  reachable" view, XDG_RUNTIME_DIR default derivation, `socket = none`;
+  gated (uinput): stale socket reclaimed by daemon, `list` live-binding
+  table over the running daemon, socket removed on shutdown.
+  Verification: `make test WERROR=1` → TOTAL ran=150 passed=136
+  skipped=14 failed=0 (14 skips: 2 real-uinput unit tests, 11 gated CLI
+  tests incl. the 3 new gated IPC ones, probe suite). No stray
+  processes or sockets after the suite. Docs: ARCHITECTURE §3.4/§4.5/
+  §4.6 (protocol spec)/§8.6/§12/§14, RESEARCH §6.6, PLANS M3 note,
+  packaging/vpad.ini.example.

@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "identity.h"
 #include "log.h"
 
 #define VPAD_MAX_SLOTS 16u
@@ -17,12 +18,35 @@
 #define VPAD_CONFIG_PATH_MAX PATH_MAX
 #define VPAD_ERROR_MSG_MAX 256u
 
+/* AF_UNIX sun_path holds at most 108 bytes including the NUL, so a
+ * socket path may carry at most 107 characters (M3 query socket,
+ * docs/ARCHITECTURE.md §4.6). */
+#define VPAD_SOCKET_PATH_MAX 107
+
+/* Physical source codes per virtual control in one profile entry list. */
+#define VPAD_MAX_PROFILE_SOURCES 8u
+/* `match =` tokens per profile. */
+#define VPAD_MAX_PROFILE_MATCHES 8u
+
+/* Built-in profile names, always resolvable without a [profile:...]
+ * section; a declared section with the same name shadows the built-in
+ * (docs/ARCHITECTURE.md §4.5). */
+#define VPAD_PROFILE_BUILTIN_DEFAULT "default"
+#define VPAD_PROFILE_BUILTIN_GENERIC "generic"
+
 /* Binding policy named by `bind =` / `auto_bind =`. Only first-free is
  * implemented (M2+); sticky/fixed are accepted and warn. */
 enum vpad_bind_policy {
     VPAD_BIND_FIRST_FREE = 0,
     VPAD_BIND_STICKY,
     VPAD_BIND_FIXED,
+};
+
+struct vpad_slot_config {
+    uint32_t index;                    /* 1-based slot number */
+    enum vpad_bind_policy bind;
+    char profile[VPAD_NAME_MAX];       /* "auto" or a declared profile name */
+    bool defined;                      /* has an explicit [slotN] section */
 };
 
 /* Behavior when EVIOCGRAB fails on a physical source (M2, pinned in
@@ -34,11 +58,85 @@ enum vpad_grab_failure {
     VPAD_GRAB_FAILED_CONTINUE,
 };
 
-struct vpad_slot_config {
-    uint32_t index;                    /* 1-based slot number */
-    enum vpad_bind_policy bind;
-    char profile[VPAD_NAME_MAX];       /* "auto" or a declared profile name */
-    bool defined;                      /* has an explicit [slotN] section */
+/* Virtual controls addressable in [profile:...] sections (M3). The lower
+ * case key spellings are a,b,x,y,lb,rb,back,start,guide,ls,rs,
+ * dpad_up,dpad_down,dpad_left,dpad_right,left_x,left_y,right_x,right_y,
+ * lt,rt,lt_button,rt_button. */
+enum vpad_control_id {
+    VCTRL_A = 0,
+    VCTRL_B,
+    VCTRL_X,
+    VCTRL_Y,
+    VCTRL_LB,
+    VCTRL_RB,
+    VCTRL_BACK,
+    VCTRL_START,
+    VCTRL_GUIDE,
+    VCTRL_LS,
+    VCTRL_RS,
+    VCTRL_DPAD_UP,
+    VCTRL_DPAD_DOWN,
+    VCTRL_DPAD_LEFT,
+    VCTRL_DPAD_RIGHT,
+    VCTRL_LEFT_X,
+    VCTRL_LEFT_Y,
+    VCTRL_RIGHT_X,
+    VCTRL_RIGHT_Y,
+    VCTRL_LT,
+    VCTRL_RT,
+    VCTRL_LT_BUTTON,
+    VCTRL_RT_BUTTON,
+    VCTRL_COUNT
+};
+
+/* One resolved physical source of a virtual control. (ev_type, code) uses
+ * evdev code spaces (EV_KEY / EV_ABS from linux/input.h); the symbolic
+ * name is resolved at config parse time so the event hot path sees only
+ * numbers. */
+struct vpad_map_source {
+    uint8_t ev_type;
+    uint16_t code;
+    int8_t polarity;                  /* 0 = none/raw; -1 or +1 = hat polarity */
+    uint32_t line;                    /* defining line, for diagnostics */
+};
+
+/* Per-axis / per-trigger scaling options (docs/ARCHITECTURE.md §4.3).
+ * Sticks use all fields; analog triggers use src_min/src_max only. */
+struct vpad_axis_config {
+    bool invert;
+    int32_t src_min;                  /* physical input range */
+    int32_t src_max;
+    int32_t deadzone;                 /* normalized units, 0 = off */
+    bool has_min;
+    bool has_max;
+    uint32_t min_line;
+    uint32_t max_line;
+};
+
+/* A parsed [profile:<name>] section (M3). Fully validated at parse time:
+ * control keys, symbolic evdev codes, polarity tokens, match tokens and
+ * option ranges all carry file/line diagnostics. */
+struct vpad_profile_config {
+    char name[VPAD_NAME_MAX];
+    struct vpad_identity_ref match[VPAD_MAX_PROFILE_MATCHES];
+    uint8_t n_match;
+    struct vpad_map_source sources[VCTRL_COUNT][VPAD_MAX_PROFILE_SOURCES];
+    uint8_t n_sources[VCTRL_COUNT];
+    uint32_t ctrl_line[VCTRL_COUNT];  /* first line defining each control */
+    struct vpad_axis_config axis[4];  /* left_x, left_y, right_x, right_y */
+    struct vpad_axis_config trigger[2]; /* lt, rt (src_min/src_max only) */
+};
+
+/* A parsed [device "<key>"] section (M3). The profile key overrides the
+ * slot profile for the matching unit; the slot key is parsed now but
+ * pinned to the fixed/sticky policies (M5). */
+struct vpad_device_config {
+    struct vpad_identity_ref id;      /* parsed composite key */
+    char key[VPAD_NAME_MAX];          /* key as written in the file */
+    char profile[VPAD_NAME_MAX];      /* empty when no profile override */
+    uint32_t slot;                    /* 0 when unset */
+    uint32_t slot_line;
+    uint32_t line;                    /* section header line */
 };
 
 /* Effective configuration. Populated by config_set_defaults() and then,
@@ -51,11 +149,17 @@ struct vpad_config {
     enum vpad_log_level log_level;
     enum vpad_bind_policy auto_bind;   /* default bind for undefined slots */
     enum vpad_grab_failure grab_failed; /* EVIOCGRAB failure behavior */
+    /* Daemon query socket (M3, docs/ARCHITECTURE.md §4.6). Default:
+     * $XDG_RUNTIME_DIR/vpad/daemon.sock when XDG_RUNTIME_DIR is an
+     * absolute path, /run/vpad/daemon.sock otherwise. `socket = none`
+     * disables the listener entirely. */
+    char socket_path[VPAD_SOCKET_PATH_MAX + 1];
+    bool socket_disabled;
     struct vpad_slot_config slot[VPAD_MAX_SLOTS];
     uint32_t n_slots_defined;
-    char profiles[VPAD_MAX_PROFILES][VPAD_NAME_MAX];
+    struct vpad_profile_config profile[VPAD_MAX_PROFILES];
     uint32_t n_profiles;
-    char devices[VPAD_MAX_DEVICES][VPAD_NAME_MAX];
+    struct vpad_device_config device[VPAD_MAX_DEVICES];
     uint32_t n_devices;
     uint32_t warnings;                 /* non-fatal warnings raised on load */
 };
@@ -96,6 +200,22 @@ int config_resolve_path(const char *cli_path, char out_path[VPAD_CONFIG_PATH_MAX
  * On failure err (when non-NULL) receives file/line context. */
 int config_load_file(struct vpad_config *cfg, const char *path,
                      bool explicit_source, struct vpad_config_error *err);
+
+/* Index of the declared profile with this name, or -1. Names equal to the
+ * built-ins without a declared section are NOT reported here; use
+ * config_profile_is_known for reference validation. */
+int config_find_profile(const struct vpad_config *cfg, const char *name);
+
+/* True when name is "auto", a declared profile or a built-in profile
+ * name (default, generic). */
+bool config_profile_is_known(const struct vpad_config *cfg, const char *name);
+
+/* Best-matching [device] section for a live device, using the §4.4
+ * identity precedence uniq > serial > path > vidpid > name; ties within
+ * one scheme resolve to the first declared section. NULL when none
+ * matches. */
+const struct vpad_device_config *config_match_device(const struct vpad_config *cfg,
+                                                     const struct vpad_device_info *dev);
 
 /* Prints the effective configuration in a human-readable form. */
 void config_print(const struct vpad_config *cfg, FILE *out);

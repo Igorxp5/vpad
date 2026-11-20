@@ -6,16 +6,23 @@
 # Path precedence: --config > $VPAD_CONFIG > $XDG_CONFIG_HOME/vpad/vpad.ini
 # > ~/.config/vpad/vpad.ini > /etc/vpad/vpad.ini
 #
-# In milestone M0 the [general] and [slotN] sections are fully validated;
-# [profile:...] bodies are parsed now but applied by the mapping module in
-# M3. Unknown keys produce warnings, invalid values are fatal with
-# file/line context.
+# Since M3 the [profile:...] bodies and [device "..."] sections are fully
+# validated at load time: control keys, symbolic evdev code names, code
+# lists, hat polarity, match tokens and per-axis/per-trigger options all
+# carry file/line diagnostics. Unknown keys produce warnings, invalid
+# values are fatal. See docs/ARCHITECTURE.md §4.5 for the full schema.
 
 [general]
 # Number of persistent virtual Xbox 360 pads (1..16).
 slots = 1
 # Logging: error, warn, info, debug, trace.
 log_level = info
+# Daemon query socket, used by `vpad list` to show live bindings
+# (docs/ARCHITECTURE.md §4.6). Default: $XDG_RUNTIME_DIR/vpad/daemon.sock
+# (or /run/vpad/daemon.sock when XDG_RUNTIME_DIR is unset). `none`
+# disables the listener; the CLI --socket option overrides this key.
+# socket = /run/user/1000/vpad/daemon.sock
+# socket = none
 # Default binding policy for slots without an explicit [slotN] section.
 # Only first-free is implemented (M2); sticky/fixed are planned for M5.
 # auto_bind = first-free
@@ -26,13 +33,28 @@ log_level = info
 
 [slot1]
 bind = first-free
-# auto selects a profile by device match, falling back to [profile:generic].
+# auto selects the first [profile:...] whose match = tokens hit the
+# physical unit; when none match, the built-in 'generic' profile is used
+# (a superset of the Xbox-like table with digital d-pad buttons
+# BTN_DPAD_* and digital triggers BTN_TL2/BTN_TR2). 'default' and
+# 'generic' are built-in profile names; a declared section with one of
+# these names shadows the built-in.
 profile = auto
 
-# Optional per-device pins (used by the fixed/sticky policies, M5):
-# [device "uniq:aa:bb:cc:dd:ee:ff"]
-# slot = 1
+# Per-unit overrides (docs/ARCHITECTURE.md §4.4). The key is an identity
+# pattern, the same grammar as match = tokens:
+#   uniq:AA:BB:CC:DD:EE:FF        Bluetooth/driver unique id (EVIOCGUNIQ)
+#   path:usb-0:1.14:*/input/event*  physical port path (EVIOCGPHYS)
+#   vidpid:045e:028e               vendor:product pair (EVIOCGID)
+#   name:Xbox 360*                 device name glob (EVIOCGNAME)
+#   serial:...                     USB serial (udev only; never matches
+#                                  on the plain evdev path)
+# Higher-precedence schemes win: uniq > serial > path > vidpid > name.
+# [device "vidpid:054c:09cc"]
 # profile = dualshock4
+# The slot = key is parsed now but only used by the sticky/fixed bind
+# policies (M5); first-free ignores it:
+# slot = 1
 
 [profile:xbox360]
 match = vidpid:045e:028e
@@ -49,6 +71,8 @@ guide = BTN_MODE
 ls = BTN_THUMBL
 rs = BTN_THUMBR
 
+# Hat axes need an explicit polarity: the control is pressed when
+# sign(value) matches it.
 dpad_up = ABS_HAT0Y:-1
 dpad_down = ABS_HAT0Y:1
 dpad_left = ABS_HAT0X:-1
@@ -62,11 +86,14 @@ lt = ABS_Z
 rt = ABS_RZ
 
 [profile:dualshock4]
-match = vidpid:054c:09cc
+# match = takes a comma-separated list (OR); the key may also repeat.
+match = vidpid:054c:09cc, name:Wireless Controller*
 
 a = BTN_SOUTH
 b = BTN_EAST
-x = BTN_NORTH
+# Several physical codes can feed one virtual control (union layouts);
+# a code may not be mapped by two different controls at once:
+x = BTN_NORTH, BTN_C
 y = BTN_WEST
 lb = BTN_TL
 rb = BTN_TR
@@ -83,31 +110,27 @@ left_x = ABS_X
 left_y = ABS_Y
 right_x = ABS_RX
 right_y = ABS_RY
+# Analog triggers: physical range 0..255 by default; the DS4 sticks at
+# ~0 resting offset, so raise the floor:
 lt = ABS_Z
+lt_min = 8
 rt = ABS_RZ
+rt_min = 8
+# Digital shoulder buttons feeding the analog trigger targets
+# (pressed -> 255):
 lt_button = BTN_TL2
 rt_button = BTN_TR2
 
-[profile:generic]
-# Fallback based on standard evdev codes.
-a = BTN_SOUTH
-b = BTN_EAST
-x = BTN_NORTH
-y = BTN_WEST
-lb = BTN_TL
-rb = BTN_TR
-back = BTN_SELECT
-start = BTN_START
-guide = BTN_MODE
-ls = BTN_THUMBL
-rs = BTN_THUMBR
-dpad_up = ABS_HAT0Y:-1
-dpad_down = ABS_HAT0Y:1
-dpad_left = ABS_HAT0X:-1
-dpad_right = ABS_HAT0X:1
-left_x = ABS_X
-left_y = ABS_Y
-right_x = ABS_RX
-right_y = ABS_RY
-lt = ABS_Z
-rt = ABS_RZ
+# Per-stick options (all optional, applied in this order):
+#   left_x_min / left_x_max     physical input range (clamped first)
+#   left_x_invert = true        negate after scaling
+#   left_x_deadzone = 2000      |value| <= deadzone -> 0 (normalized units,
+#                               0..32767; 0 disables)
+# A device whose sticks report +/-4096 instead of +/-32768:
+# left_x_min = -4096
+# left_x_max = 4095
+# left_y_invert = true
+# left_x_deadzone = 2000
+
+# Unmap a control explicitly:
+# right_x = none

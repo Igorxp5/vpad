@@ -60,11 +60,55 @@ static int test_parse_u32_errors(void)
     return 0;
 }
 
+static int test_str_ieq_n(void)
+{
+    EXPECT(util_str_ieq_n("uniq:aa", "uniq", 4u));
+    EXPECT(util_str_ieq_n("UNIQ:aa", "uniq", 4u));
+    EXPECT(!util_str_ieq_n("unix:aa", "uniq", 4u));
+    EXPECT(!util_str_ieq_n("abc", "abcd", 4u));      /* b longer than n */
+    EXPECT(!util_str_ieq_n(NULL, "x", 1u));
+    EXPECT(!util_str_ieq_n("x", NULL, 1u));
+    return 0;
+}
+
+static int test_parse_i32_success(void)
+{
+    int32_t v = 0;
+    EXPECT_EQ_INT(util_parse_i32("0", &v), 0);
+    EXPECT_EQ_INT(v, 0);
+    EXPECT_EQ_INT(util_parse_i32("-4096", &v), 0);
+    EXPECT_EQ_INT(v, -4096);
+    EXPECT_EQ_INT(util_parse_i32("+7", &v), 0);
+    EXPECT_EQ_INT(v, 7);
+    EXPECT_EQ_INT(util_parse_i32("-2147483648", &v), 0);
+    EXPECT_EQ_INT(v, INT32_MIN);
+    EXPECT_EQ_INT(util_parse_i32("2147483647", &v), 0);
+    EXPECT_EQ_INT(v, INT32_MAX);
+    return 0;
+}
+
+static int test_parse_i32_errors(void)
+{
+    int32_t v = 0;
+    EXPECT(util_parse_i32("", &v) != 0);
+    EXPECT(util_parse_i32("abc", &v) != 0);
+    EXPECT(util_parse_i32(" -5", &v) != 0);
+    EXPECT(util_parse_i32("5x", &v) != 0);
+    EXPECT(util_parse_i32("-", &v) != 0);
+    EXPECT(util_parse_i32("2147483648", &v) != 0);   /* past INT32_MAX */
+    EXPECT(util_parse_i32("-2147483649", &v) != 0);
+    EXPECT(util_parse_i32(NULL, &v) != 0);
+    return 0;
+}
+
 void suite_util(void)
 {
     RUN(test_trim);
     RUN(test_str_ieq);
+    RUN(test_str_ieq_n);
     RUN(test_str_lower);
     RUN(test_parse_u32_success);
     RUN(test_parse_u32_errors);
+    RUN(test_parse_i32_success);
+    RUN(test_parse_i32_errors);
 }

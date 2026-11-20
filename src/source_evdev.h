@@ -58,6 +58,19 @@ int source_evdev_init(struct source_evdev *src, const char *devnode);
 void source_evdev_set_grab_policy(struct source_evdev *src,
                                   enum vpad_grab_failure policy);
 
+/* Replaces the active mapping profile (M3: chosen per source by
+ * mapping_select_profile()). NULL keeps the current profile. The profile
+ * object must outlive the source (static built-in or daemon-owned
+ * scratch slot). */
+void source_evdev_set_profile(struct source_evdev *src,
+                              const struct mapping_profile *profile);
+
+/* Converts a probe result into the identity view used for matching
+ * (§4.4). The strings point into the probe struct, which must outlive
+ * the returned info. */
+void source_evdev_info_from_probe(const struct evdev_probe *probe,
+                                  struct vpad_device_info *out);
+
 /* Adopts an already-open fd (deterministic test seam for fake fds such as
  * pipes, and for fds probed by the daemon before binding). No open,
  * grab or clock setup is performed by this call; source_open() finishes

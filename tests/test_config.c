@@ -12,6 +12,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <linux/input.h>
+
 /* --- deterministic temp-dir fixtures -------------------------------------- */
 
 static char t_base[64] = "";
@@ -177,9 +179,18 @@ static int test_parse_valid(void)
     EXPECT_EQ_INT(cfg.slot[1].defined, true);
     EXPECT(strcmp(cfg.slot[1].profile, "xbox360") == 0);
     EXPECT_EQ_INT(cfg.n_profiles, 1u);
-    EXPECT(strcmp(cfg.profiles[0], "xbox360") == 0);
+    EXPECT(strcmp(cfg.profile[0].name, "xbox360") == 0);
+    EXPECT_EQ_INT(cfg.profile[0].n_match, 1u);
+    EXPECT_EQ_INT(cfg.profile[0].match[0].scheme, VPAD_ID_SCHEME_VIDPID);
+    EXPECT_EQ_INT(cfg.profile[0].match[0].vendor, 0x045eu);
+    EXPECT_EQ_INT(cfg.profile[0].n_sources[VCTRL_A], 1u);
+    EXPECT_EQ_INT(cfg.profile[0].sources[VCTRL_A][0].code, BTN_SOUTH);
+    EXPECT_EQ_INT(cfg.profile[0].axis[0].invert, true);
     EXPECT_EQ_INT(cfg.n_devices, 1u);
-    EXPECT_EQ_INT(cfg.warnings, 0u);
+    EXPECT_EQ_INT(cfg.device[0].id.scheme, VPAD_ID_SCHEME_UNIQ);
+    EXPECT_EQ_INT(cfg.device[0].slot, 2u);
+    EXPECT(strcmp(cfg.device[0].profile, "xbox360") == 0);
+    EXPECT_EQ_INT(cfg.warnings, 1u);   /* device slot= warns: M5-only key */
 
     log_set_level(VPAD_LOG_INFO);
     return 0;
@@ -321,6 +332,88 @@ static int test_grab_failed(void)
     return 0;
 }
 
+/* --- query socket key (M3, docs/ARCHITECTURE.md §4.6) ----------------------- */
+
+static int test_socket_key(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+
+    /* Defaults derive from XDG_RUNTIME_DIR. */
+    setenv("XDG_RUNTIME_DIR", "/run/user/1000", 1);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    EXPECT(strcmp(cfg.socket_path, "/run/user/1000/vpad/daemon.sock") == 0);
+    EXPECT(!cfg.socket_disabled);
+
+    unsetenv("XDG_RUNTIME_DIR");
+    config_set_defaults(&cfg);
+    EXPECT(strcmp(cfg.socket_path, "/run/vpad/daemon.sock") == 0);
+
+    setenv("XDG_RUNTIME_DIR", "relative/path", 1);   /* XDG: must be absolute */
+    config_set_defaults(&cfg);
+    EXPECT(strcmp(cfg.socket_path, "/run/vpad/daemon.sock") == 0);
+    unsetenv("XDG_RUNTIME_DIR");
+
+    /* File override and disable. */
+    const char *path = write_file("sockok.ini",
+        "[general]\nsocket = /tmp/x/vpad.sock\n");
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT(strcmp(cfg.socket_path, "/tmp/x/vpad.sock") == 0);
+    EXPECT(!cfg.socket_disabled);
+
+    path = write_file("sockoff.ini", "[general]\nsocket = none\n");
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT(cfg.socket_disabled);
+
+    /* Error paths: relative path and AF_UNIX overflow are fatal. */
+    path = write_file("sockrel.ini", "[general]\nsocket = rel/vpad.sock\n");
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, path, false, &err) != 0);
+    EXPECT(strstr(err.message, "absolute path") != NULL);
+
+    char toolong[600];
+    snprintf(toolong, sizeof(toolong), "[general]\nsocket = /%.*s\n",
+             VPAD_SOCKET_PATH_MAX + 10,
+             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+             "aaaaaaaaaa");
+    path = write_file("socklong.ini", toolong);
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, path, false, &err) != 0);
+    EXPECT(strstr(err.message, "too long") != NULL);
+
+    /* config_print shows the effective value. */
+    config_set_defaults(&cfg);
+    char tmppath[512];
+    snprintf(tmppath, sizeof(tmppath), "%s/sockprint.ini", t_base);
+    FILE *f = fopen(tmppath, "w");
+    EXPECT(f != NULL);
+    config_print(&cfg, f);
+    if (fclose(f) != 0) {
+        SKIP("print file close failed");
+    }
+    f = fopen(tmppath, "r");
+    EXPECT(f != NULL);
+    char buf[4096];
+    size_t got = fread(buf, 1, sizeof(buf) - 1u, f);
+    buf[got] = '\0';
+    if (fclose(f) != 0) {
+        SKIP("print file re-read failed");
+    }
+    EXPECT(strstr(buf, "query socket = /run/vpad/daemon.sock\n") != NULL);
+    return 0;
+}
+
 static int test_undefined_profile_reference(void)
 {
     if (ensure_base() != 0) {
@@ -397,6 +490,276 @@ static int test_explicit_missing_file(void)
     EXPECT_EQ_INT(rc, -ENOENT);
     EXPECT(strstr(err.message, "nonexistent-dir-vpad") != NULL);
     EXPECT_EQ_INT(err.line, 0u);
+    return 0;
+}
+
+/* --- profile body validation (M3, docs/ARCHITECTURE.md §4.5) ---------------- */
+
+static int test_profile_body_valid(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    const char *path = write_file("prof.ini",
+        "[profile:pad]\n"
+        "match = vidpid:045e:028e, name:Xbox *\n"
+        "match = uniq:aa:bb:cc\n"
+        "a = BTN_A\n"
+        "b = BTN_EAST, BTN_C\n"
+        "dpad_up = BTN_DPAD_UP\n"
+        "dpad_down = ABS_HAT0Y:1\n"
+        "left_x = ABS_X\n"
+        "left_x_min = -4096\n"
+        "left_x_max = 4095\n"
+        "left_x_deadzone = 1000\n"
+        "right_y_invert = yes\n"
+        "lt = ABS_Z\n"
+        "lt_min = 10\n"
+        "lt_max = 200\n"
+        "lt_button = BTN_TL2\n"
+        "rt = none\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    int rc = config_load_file(&cfg, path, false, &err);
+    EXPECT_EQ_INT(rc, 0);
+    EXPECT_EQ_INT(cfg.n_profiles, 1u);
+
+    const struct vpad_profile_config *pc = &cfg.profile[0];
+    /* repeated match keys and comma lists accumulate (OR semantics). */
+    EXPECT_EQ_INT(pc->n_match, 3u);
+    EXPECT_EQ_INT(pc->match[0].scheme, VPAD_ID_SCHEME_VIDPID);
+    EXPECT_EQ_INT(pc->match[1].scheme, VPAD_ID_SCHEME_NAME);
+    EXPECT_EQ_INT(pc->match[2].scheme, VPAD_ID_SCHEME_UNIQ);
+
+    /* BTN_A is an alias of BTN_SOUTH: same resolved code. */
+    EXPECT_EQ_INT(pc->n_sources[VCTRL_A], 1u);
+    EXPECT_EQ_INT(pc->sources[VCTRL_A][0].ev_type, EV_KEY);
+    EXPECT_EQ_INT(pc->sources[VCTRL_A][0].code, BTN_SOUTH);
+    EXPECT_EQ_INT(pc->n_sources[VCTRL_B], 2u);
+    EXPECT_EQ_INT(pc->sources[VCTRL_B][1].code, BTN_C);
+
+    /* KEY source in dpad_* gets the natural polarity; ABS source keeps it. */
+    EXPECT_EQ_INT(pc->sources[VCTRL_DPAD_UP][0].polarity, -1);
+    EXPECT_EQ_INT(pc->sources[VCTRL_DPAD_UP][0].code, BTN_DPAD_UP);
+    EXPECT_EQ_INT(pc->sources[VCTRL_DPAD_DOWN][0].polarity, 1);
+    EXPECT_EQ_INT(pc->sources[VCTRL_DPAD_DOWN][0].code, ABS_HAT0Y);
+
+    /* axis options */
+    EXPECT_EQ_INT(pc->axis[0].src_min, -4096);
+    EXPECT_EQ_INT(pc->axis[0].src_max, 4095);
+    EXPECT_EQ_INT(pc->axis[0].deadzone, 1000);
+    EXPECT_EQ_INT(pc->axis[3].invert, true);   /* right_y */
+
+    /* trigger options and digital trigger target */
+    EXPECT_EQ_INT(pc->trigger[0].src_min, 10);
+    EXPECT_EQ_INT(pc->trigger[0].src_max, 200);
+    EXPECT_EQ_INT(pc->n_sources[VCTRL_LT_BUTTON], 1u);
+    EXPECT_EQ_INT(pc->sources[VCTRL_LT_BUTTON][0].code, BTN_TL2);
+
+    /* "none" marks the control as explicitly unmapped. */
+    EXPECT_EQ_INT(pc->n_sources[VCTRL_RT], 0u);
+    EXPECT(pc->ctrl_line[VCTRL_RT] != 0u);
+    return 0;
+}
+
+static int test_profile_errors(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    struct vpad_config cfg;
+    struct vpad_config_error err;
+
+    /* unknown control key */
+    const char *p1 = write_file("prof_badkey.ini", "[profile:p]\nq = BTN_A\n");
+    EXPECT(p1 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p1, false, &err) < 0);
+    EXPECT_EQ_INT(err.line, 2u);
+    EXPECT(strstr(err.message, "q") != NULL);
+
+    /* unknown evdev code name */
+    const char *p2 = write_file("prof_badcode.ini", "[profile:p]\na = NOT_A_CODE\n");
+    EXPECT(p2 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p2, false, &err) < 0);
+    EXPECT(strstr(err.message, "NOT_A_CODE") != NULL);
+
+    /* bad match scheme */
+    const char *p3 = write_file("prof_badmatch.ini",
+                                "[profile:p]\nmatch = magic:foo\n");
+    EXPECT(p3 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p3, false, &err) < 0);
+    EXPECT(strstr(err.message, "magic:foo") != NULL);
+
+    /* ABS source in dpad_* without polarity */
+    const char *p4 = write_file("prof_hatnopol.ini",
+                                "[profile:p]\ndpad_up = ABS_HAT0Y\n");
+    EXPECT(p4 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p4, false, &err) < 0);
+    EXPECT(strstr(err.message, "polarity") != NULL);
+
+    /* wrong polarity sign for dpad_down */
+    const char *p5 = write_file("prof_hatpol.ini",
+                                "[profile:p]\ndpad_down = ABS_HAT0Y:-1\n");
+    EXPECT(p5 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p5, false, &err) < 0);
+
+    /* polarity on a KEY code in dpad_* is rejected */
+    const char *p6 = write_file("prof_keypol.ini",
+                                "[profile:p]\ndpad_up = BTN_DPAD_UP:1\n");
+    EXPECT(p6 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p6, false, &err) < 0);
+
+    /* stick control from a button code */
+    const char *p7 = write_file("prof_stickbtn.ini", "[profile:p]\nleft_x = BTN_A\n");
+    EXPECT(p7 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p7, false, &err) < 0);
+
+    /* digital trigger from an axis code */
+    const char *p8 = write_file("prof_trigaxis.ini", "[profile:p]\nlt_button = ABS_Z\n");
+    EXPECT(p8 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p8, false, &err) < 0);
+
+    /* min >= max */
+    const char *p9 = write_file("prof_range.ini",
+                                "[profile:p]\nleft_x_min = 100\nleft_x_max = 99\n");
+    EXPECT(p9 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p9, false, &err) < 0);
+    EXPECT(strstr(err.message, "min") != NULL);
+
+    /* deadzone out of range */
+    const char *p10 = write_file("prof_dz.ini",
+                                 "[profile:p]\nleft_x_deadzone = 40000\n");
+    EXPECT(p10 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p10, false, &err) < 0);
+
+    /* the same physical code mapped by two controls */
+    const char *p11 = write_file("prof_dup.ini",
+                                 "[profile:p]\na = BTN_A\nb = BTN_SOUTH\n");
+    EXPECT(p11 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p11, false, &err) < 0);
+    EXPECT(strstr(err.message, "twice") != NULL);
+
+    /* 'none' mixed with codes, and trailing comma */
+    const char *p12 = write_file("prof_nonelist.ini",
+                                 "[profile:p]\na = BTN_A, none\n");
+    EXPECT(p12 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p12, false, &err) < 0);
+
+    const char *p13 = write_file("prof_trail.ini", "[profile:p]\na = BTN_A,\n");
+    EXPECT(p13 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p13, false, &err) < 0);
+
+    /* unknown option for a stick */
+    const char *p14 = write_file("prof_badopt.ini",
+                                 "[profile:p]\nleft_x_squeeze = 3\n");
+    EXPECT(p14 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p14, false, &err) < 0);
+    return 0;
+}
+
+static int test_profile_shadow_builtin(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    const char *path = write_file("shadow.ini", "[profile:generic]\na = BTN_A\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT(cfg.warnings >= 1u);   /* shadowing the built-in warns */
+    EXPECT_EQ_INT(config_find_profile(&cfg, "generic"), 0);
+    return 0;
+}
+
+/* --- device sections and matching (M3) ---------------------------------------- */
+
+static int test_device_bad_key(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    const char *path = write_file("dev.ini", "[device \"not-a-key\"]\nprofile = auto\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT(config_load_file(&cfg, path, false, &err) < 0);
+    EXPECT(strstr(err.message, "not-a-key") != NULL);
+    return 0;
+}
+
+static int test_device_match_precedence(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    /* name: declared first, uniq: declared second: the higher-precedence
+     * scheme must win regardless of file order. */
+    const char *path = write_file("devmatch.ini",
+        "[profile:byname]\nmatch = name:Gamepad *\n"
+        "a = BTN_A\n\n"
+        "[profile:byuniq]\nmatch = uniq:aa:bb:cc:dd:ee:ff\n"
+        "a = BTN_B\n\n"
+        "[device \"name:Gamepad *\"]\nprofile = byname\n\n"
+        "[device \"uniq:aa:bb:cc:dd:ee:ff\"]\nprofile = byuniq\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT_EQ_INT(cfg.n_devices, 2u);
+
+    struct vpad_device_info dev = {
+        .name = "Gamepad Pro",
+        .phys = "",
+        .uniq = "aa:bb:cc:dd:ee:ff",
+    };
+    const struct vpad_device_config *d = config_match_device(&cfg, &dev);
+    EXPECT(d != NULL);
+    EXPECT(strstr(d->key, "uniq:") != NULL);
+
+    /* without the uniq string the name section matches. */
+    dev.uniq = "";
+    d = config_match_device(&cfg, &dev);
+    EXPECT(d != NULL);
+    EXPECT(strstr(d->key, "name:") != NULL);
+
+    /* no section matches an unrelated device. */
+    dev.name = "Keyboard";
+    dev.phys = "";
+    EXPECT(config_match_device(&cfg, &dev) == NULL);
+    return 0;
+}
+
+static int test_profile_ref_helpers(void)
+{
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    EXPECT(config_profile_is_known(&cfg, "auto"));
+    EXPECT(config_profile_is_known(&cfg, "default"));
+    EXPECT(config_profile_is_known(&cfg, "generic"));
+    EXPECT(!config_profile_is_known(&cfg, "nope"));
+    EXPECT_EQ_INT(config_find_profile(&cfg, "default"), -1);
+    EXPECT(!config_profile_is_known(NULL, "auto"));
+    EXPECT(!config_profile_is_known(&cfg, NULL));
     return 0;
 }
 
@@ -538,11 +901,18 @@ void suite_config(void)
     RUN(test_malformed_reports_file_and_line);
     RUN(test_invalid_values);
     RUN(test_grab_failed);
+    RUN(test_socket_key);
     RUN(test_undefined_profile_reference);
     RUN(test_slot_section_exceeds_slots);
     RUN(test_duplicate_slot_section);
     RUN(test_unknown_key_warns_not_fails);
     RUN(test_explicit_missing_file);
+    RUN(test_profile_body_valid);
+    RUN(test_profile_errors);
+    RUN(test_profile_shadow_builtin);
+    RUN(test_device_bad_key);
+    RUN(test_device_match_precedence);
+    RUN(test_profile_ref_helpers);
     RUN(test_precedence_cli_wins);
     RUN(test_precedence_env_over_xdg);
     RUN(test_precedence_xdg_over_home);

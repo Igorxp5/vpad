@@ -357,6 +357,97 @@ static int test_source_evdev_grab_policy(void)
     return 0;
 }
 
+/* --- custom profile wiring (M3) ------------------------------------------------
+ * source_evdev_set_profile() replaces the mapping used by the read path;
+ * a hand-built profile with a DS4-like code set proves the wiring through
+ * the deterministic pipe fd. */
+static int test_source_evdev_custom_profile(void)
+{
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_profile_config *pc = &cfg.profile[0];
+    memset(pc, 0, sizeof(*pc));
+    snprintf(pc->name, sizeof(pc->name), "ds4ish");
+    for (int i = 0; i < 4; i++) {
+        pc->axis[i].src_min = -32768;
+        pc->axis[i].src_max = 32767;
+    }
+    pc->trigger[0].src_min = 0;
+    pc->trigger[0].src_max = 255;
+    pc->trigger[1].src_min = 0;
+    pc->trigger[1].src_max = 255;
+    /* DS4: crosses are BTN_SOUTH/EAST..., triggers are BTN_TL2/TR2,
+     * the hat is ABS_HAT0X/Y. */
+    struct { enum vpad_control_id c; uint8_t t; uint16_t code; int8_t pol; } rows[] = {
+        { VCTRL_A, EV_KEY, BTN_SOUTH, 0 },
+        { VCTRL_LT_BUTTON, EV_KEY, BTN_TL2, 0 },
+        { VCTRL_DPAD_UP, EV_ABS, ABS_HAT0Y, -1 },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        struct vpad_map_source *s = &pc->sources[rows[i].c][pc->n_sources[rows[i].c]++];
+        s->ev_type = rows[i].t;
+        s->code = rows[i].code;
+        s->polarity = rows[i].pol;
+        s->line = 1u;
+    }
+    cfg.n_profiles = 1u;
+
+    struct mapping_profile prof;
+    EXPECT_EQ_INT(mapping_profile_load(&prof, &cfg, "ds4ish"), 0);
+
+    int fds[2];
+    if (make_fake_pipe(fds) != 0) {
+        SKIP("cannot create a non-blocking pipe for the fake source fd");
+    }
+    struct source_evdev se;
+    EXPECT_EQ_INT(source_evdev_init_fd(&se, fds[0], "pipe:custom"), 0);
+    EXPECT(se.profile == mapping_default_profile());
+    source_evdev_set_profile(&se, &prof);
+    EXPECT(se.profile == &prof);
+    source_evdev_set_profile(&se, NULL);              /* NULL keeps current */
+    EXPECT(se.profile == &prof);
+
+    write_ev(fds[1], EV_KEY, BTN_TL2, 1);
+    write_ev(fds[1], EV_ABS, ABS_HAT0Y, -1);
+    write_ev(fds[1], EV_SYN, SYN_REPORT, 0);
+
+    struct gamepad_state st;
+    EXPECT_EQ_INT(source_read(&se.base, &st), 1);
+    EXPECT_EQ_INT(st.lt, 255u);                       /* digital trigger row */
+    EXPECT_EQ_INT(st.hat_y, -1);                      /* hat polarity row */
+
+    source_close(&se.base);
+    close(fds[1]);
+    return 0;
+}
+
+/* probe -> identity view used for profile matching (§4.4). */
+static int test_source_evdev_info_from_probe(void)
+{
+    struct evdev_probe p;
+    memset(&p, 0, sizeof(p));
+    snprintf(p.name, sizeof(p.name), "Sony Pad");
+    snprintf(p.uniq, sizeof(p.uniq), "aa:bb:cc");
+    p.vendor = 0x054c;
+    p.product = 0x09cc;
+
+    struct vpad_device_info info;
+    source_evdev_info_from_probe(&p, &info);
+    EXPECT(strcmp(info.name, "Sony Pad") == 0);
+    EXPECT(strcmp(info.uniq, "aa:bb:cc") == 0);
+    EXPECT_EQ_INT(info.vendor, 0x054c);
+    EXPECT_EQ_INT(info.phys[0], '\0');
+
+    /* strings point into the probe: identity matching must work. */
+    struct vpad_identity_ref ref;
+    EXPECT_EQ_INT(identity_parse("uniq:aa:*", &ref), 0);
+    EXPECT(identity_matches(&ref, &info));
+
+    source_evdev_info_from_probe(NULL, &info);        /* must not crash */
+    source_evdev_info_from_probe(&p, NULL);
+    return 0;
+}
+
 void suite_source(void)
 {
     RUN(test_source_dispatchers);
@@ -368,4 +459,6 @@ void suite_source(void)
     RUN(test_source_evdev_syn_dropped);
     RUN(test_source_evdev_gone);
     RUN(test_source_evdev_grab_policy);
+    RUN(test_source_evdev_custom_profile);
+    RUN(test_source_evdev_info_from_probe);
 }

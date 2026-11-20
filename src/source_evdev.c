@@ -68,6 +68,29 @@ void source_evdev_set_grab_policy(struct source_evdev *src,
     }
 }
 
+void source_evdev_set_profile(struct source_evdev *src,
+                              const struct mapping_profile *profile)
+{
+    if (src != NULL && profile != NULL) {
+        src->profile = profile;
+    }
+}
+
+void source_evdev_info_from_probe(const struct evdev_probe *probe,
+                                  struct vpad_device_info *out)
+{
+    if (probe == NULL || out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->name = probe->name;
+    out->phys = probe->phys;
+    out->uniq = probe->uniq;
+    out->bustype = probe->bustype;
+    out->vendor = probe->vendor;
+    out->product = probe->product;
+}
+
 /* --- identity / capability probe ------------------------------------------- */
 
 int source_evdev_probe_fd(int fd, struct evdev_probe *out)

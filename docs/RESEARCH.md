@@ -369,6 +369,67 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
 - Steam's virtual gamepad identity (`28de:11ff`) is from §5.2; own pads
   are recognized by the `v-pad Slot ` name prefix from §6.2.
 
+### 6.5 Identity and symbolic code name facts (M3)
+
+Used by `src/identity.c`, `src/config.c` and `src/mapping.c`.
+
+- Kernel code aliases (host check 2026-11-20,
+  `/usr/include/linux/input-event-codes.h`): `BTN_A`/`BTN_B`/`BTN_X`/`BTN_Y`
+  are not distinct codes — they are defined as `BTN_SOUTH`/`BTN_EAST`/
+  `BTN_NORTH`/`BTN_WEST` (0x130..0x133). Therefore config name lookup
+  resolves the aliases to one code at parse time and the runtime tables
+  need no alias rows. `BTN_TL2`/`BTN_TR2` (0x138/0x139) are distinct
+  digital shoulder codes, not aliases of `BTN_TL`/`BTN_TR`.
+  `BTN_DPAD_*` are distinct gamepad-class button codes (0x220..0x223) —
+  digital d-pad buttons — and `ABS_HAT0X`/`ABS_HAT0Y` are axis codes
+  (0x10/0x11).
+- Plain evdev exposes no USB serial string: `EVIOCGUNIQ` returns the
+  driver-provided unique id (typically a Bluetooth MAC), not
+  `ID_SERIAL_SHORT`. The serial is udev/sysfs data (`/sys/.../serial`).
+  Decision: the `serial:` identity scheme is parsed and documented for
+  forward compatibility but never matches on the evdev-only path. This
+  is a documented limitation, not an oversight; wiring a udev-backed
+  identity source would lift it (future work).
+- Assumption (not kernel-documented, marked as such): the `EVIOCG*` /
+  `EVIOCGBIT` query ioctls succeed on an `O_RDONLY` evdev fd; only
+  `EVIOCGRAB` and writing events need more. The host's own
+  `/dev/input/event*` nodes are `root:input 0660` (§6.4) and this user
+  is not in `input`, so the assumption could not be checked against
+  foreign devices here; the gated CLI integration test (uinput-created
+  nodes owned by the test user) exercises exactly this read-only
+  discover path and verifies it.
+- evdev string identity sources are optional per device: `EVIOCGPHYS`
+  and `EVIOCGUNIQ` commonly return nothing for USB controllers and for
+  uinput-created devices. Identity matching therefore treats an absent
+  string as "never matches" rather than matching an empty pattern, and
+  a device with no uniq, no phys and `0000:0000` VID/PID has no
+  canonical key at all (`identity_build_canonical` → `-ENODATA`).
+
+### 6.6 AF_UNIX query-socket facts (M3)
+
+Used by `src/ipc.c` (docs/ARCHITECTURE.md §4.6). Host checks on this
+machine (kernel 7.3.3, tmpfs under `/tmp`), 2026-11-20:
+
+- `connect()` to an existing but dead socket endpoint (a socket file
+  left behind by a crashed listener) returns `ECONNREFUSED`; the same
+  error is returned when the path exists as a **regular file**; a
+  missing path gives `ENOENT`. Stale-socket detection therefore only
+  needs "connect refused/failed → dead → unlink and rebind".
+- A successful probe `connect()` against a live listener queues a
+  pending connection that a later `accept()` may still deliver as an
+  already-closed ghost. The daemon's serve path treats a zero-byte
+  connection as a no-op, so liveness probes are safe.
+- Host quirk observed here: `fchmod()` on a bound socket fd changed the
+  mode seen through the fd, while `stat()` of the path reported a
+  different inode/mode (tmpfs/sandbox aliasing). `chmod()` on the path
+  is consistent and is also the inode `connect()` permission checks
+  use, so the daemon restricts the socket with `chmod(path, 0600)`.
+- `sun_path` holds 108 bytes including the NUL, so v-pad rejects
+  socket paths longer than 107 characters at config parse time and in
+  the runtime helpers (`-ENAMETOOLONG`). Abstract-namespace sockets are
+  not used: the on-disk path is what `vpad list --socket` consumes and
+  what stale-file handling acts on.
+
 ## 7. User-space vs kernel-space
 
 ### 7.1 User-space with uinput
