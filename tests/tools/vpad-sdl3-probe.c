@@ -39,7 +39,7 @@
 #define JSON_BUF_MAX 8192
 
 struct gamepad_record {
-    SDL_GamepadID id;
+    SDL_JoystickID id;   /* SDL3's gamepad ids are SDL_JoystickID */
     char name[128];
     char guid[GUID_STR_MAX];
     uint16_t vid;
@@ -158,7 +158,7 @@ static int enumerate(struct gamepad_record *recs, char *sdl_error,
                      size_t err_size)
 {
     int count = 0;
-    SDL_GamepadID *ids = SDL_GetGamepads(&count);
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
     if (ids == NULL) {
         if (count == 0) {
             return 0;
@@ -184,7 +184,7 @@ static int enumerate(struct gamepad_record *recs, char *sdl_error,
         r->version = SDL_GetGamepadProductVersionForID(ids[i]);
 
         SDL_GamepadType type = SDL_GetGamepadTypeForID(ids[i]);
-        const char *type_name = SDL_GetGamepadTypeName(type);
+        const char *type_name = SDL_GetGamepadStringForType(type);
         snprintf(r->type, sizeof(r->type), "%s",
                  type_name != NULL ? type_name : "unknown");
 
@@ -216,11 +216,11 @@ static void print_list(const struct gamepad_record *recs, int n, bool json,
                        FILE *out)
 {
     if (json) {
-        fprintf(out, "[\n");
+        fprintf(out, "{\"gamepads\": [\n");
         for (int i = 0; i < n; i++) {
             print_record_json(&recs[i], out, i > 0);
         }
-        fprintf(out, "\n]\n");
+        fprintf(out, "\n]}\n");
     } else {
         fprintf(out, "gamepads: %d\n", n);
         for (int i = 0; i < n; i++) {
@@ -468,7 +468,8 @@ static int cmd_watch(const char *name, uint32_t duration_s,
             ev.type != SDL_EVENT_GAMEPAD_REMOVED) {
             continue;
         }
-        if (ev.ggamepad.which != target->id) {
+        /* button/axis/device events share 'which' at the same offset */
+        if (ev.gbutton.which != target->id) {
             continue;
         }
         if (count >= MAX_WATCH_CHANGES) {

@@ -616,7 +616,16 @@ ff-core effect semantics (`ff-core.c`, `evdev.c`):
   advertised periodic waveforms), which is how source FF capabilities
   are probed.
 
-SDL3 (3.2 API):
+SDL3 (3.2 API; names re-verified against the 3.4.20 system headers on
+2026-11-20):
+
+- Released SDL3 has no `SDL_GamepadID`: gamepad instance ids are
+  `SDL_JoystickID` (`SDL_GetGamepads(int *count)` returns
+  `SDL_JoystickID *`). Enum-to-string converters follow
+  `SDL_GetGamepadStringForType/Axis/Button` (there is no
+  `SDL_GetGamepadTypeName`/`...TypeToString`). The `SDL_Event` union
+  exposes gamepad events as `gdevice`, `gbutton`, `gaxis` (preview-era
+  `ggamepad` does not exist).
 
 - `SDL_RumbleJoystick(SDL_Joystick *, Uint16 low, Uint16 high, Uint32
   ms)` (and `SDL_StopRumble`) work on joystick handles; SDL3 has no
