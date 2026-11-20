@@ -12,7 +12,8 @@
 #
 # With a vpad binary and a usable /dev/uinput, the M1 integration test
 # starts the daemon and asserts SDL sees the created pad with the exact
-# identity and the standard Xbox 360 mapping.
+# identity and the standard Xbox 360 mapping; the M2 integration test adds
+# a fake physical source and asserts SDL sees the forwarded changes.
 
 set -u
 
@@ -57,8 +58,12 @@ check_rc "rumble without target exits 2" 2 "$PROBE" rumble
 check_rc "unknown option exits 2" 2 "$PROBE" list --not-an-option
 check_rc "missing option value exits 2" 2 "$PROBE" list --name
 
+# --- argument validation for watch (M2) ----------------------------------------
+check_rc "watch invalid --expect-changes exits 2" 2 \
+    "$PROBE" watch --expect-changes not-a-number
+check_rc "watch invalid --duration exits 2" 2 "$PROBE" watch --duration -3
+
 # --- stub commands exist -------------------------------------------------------
-check_rc "watch stub exits 0" 0 "$PROBE" watch
 check_rc "rumble stub exits 0" 0 "$PROBE" rumble --name anything
 
 # --- SDL-dependent commands ----------------------------------------------------
@@ -132,6 +137,44 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ]; then
 else
     skip "daemon pad seen by SDL" \
         "needs the probe, the vpad binary and a writable /dev/uinput"
+fi
+
+# --- M2 integration: forwarded physical events reach the pad through SDL ------
+# Daemon + fake physical source + probe watch: SDL must observe button/axis
+# changes on 'v-pad Slot 1' produced by the fake source through the daemon.
+FAKE_SRC=${VPAD_FAKE_SOURCE_BIN:-}
+if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ] && \
+   [ -n "$FAKE_SRC" ] && [ -x "$FAKE_SRC" ]; then
+    itmp=$(mktemp -d /tmp/opencode/vpad-probe-m2.XXXXXX 2>/dev/null || \
+           mktemp -d /tmp/vpad-probe-m2.XXXXXX)
+    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
+        "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
+    daemon_pid=$!
+    # Wait for the virtual pad to appear, then inject physical events.
+    "$PROBE" assert --name "v-pad Slot 1" --timeout 5 >/dev/null 2>&1
+    "$FAKE_SRC" --name "vpad ProbeSource" --duration 4 --press-at 1 \
+        >"$itmp/fake.log" 2>&1 &
+    fake_pid=$!
+    sleep 0.3
+    "$PROBE" watch --name "v-pad Slot 1" --duration 3 --expect-changes 4 \
+        >"$itmp/watch.log" 2>&1
+    rc=$?
+    kill -TERM "$fake_pid" 2>/dev/null
+    wait "$fake_pid" 2>/dev/null
+    kill -TERM "$daemon_pid" 2>/dev/null
+    wait "$daemon_pid" 2>/dev/null
+    if [ "$rc" -eq 0 ]; then
+        ok "SDL sees forwarded button/axis changes on the virtual pad"
+    elif [ "$rc" -eq 77 ]; then
+        skip "SDL sees forwarded changes" "SDL3 environment unavailable (exit 77)"
+    else
+        bad "SDL sees forwarded changes (exit $rc); daemon: $(cat "$itmp/daemon.log"); watch: $(cat "$itmp/watch.log")"
+    fi
+    rm -rf "$itmp"
+else
+    skip "SDL sees forwarded changes" \
+        "needs the probe, the vpad binary, vpad-fake-source and a writable /dev/uinput"
 fi
 
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"

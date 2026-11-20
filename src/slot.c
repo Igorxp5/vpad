@@ -129,15 +129,96 @@ void slot_manager_shutdown(struct slot_manager *sm)
 
 int slot_first_free(const struct slot_manager *sm, uint32_t *out_index)
 {
-    (void)sm;
-    (void)out_index;
-    /* Implemented in M2 together with the first-free policy. */
-    return -ENOSYS;
+    if (sm == NULL || out_index == NULL) {
+        return -EINVAL;
+    }
+    for (uint32_t i = 0; i < sm->n_slots; i++) {
+        if (sm->slots[i].bound == NULL) {
+            *out_index = i + 1u;
+            return 0;
+        }
+    }
+    return -ENOSPC;
+}
+
+int slot_bind(struct slot_manager *sm, uint32_t index, struct source *src)
+{
+    if (sm == NULL || src == NULL) {
+        return -EINVAL;
+    }
+    if (index == 0u || index > sm->n_slots) {
+        return -EINVAL;
+    }
+    struct vpad_slot *slot = &sm->slots[index - 1u];
+    if (slot->pad == NULL) {
+        return -EINVAL;
+    }
+    if (slot->bound != NULL) {
+        return -EBUSY;
+    }
+    slot->bound = src;
+    log_info("slot %u bound to source '%s' (%s)", index, src->name, src->path);
+    return 0;
 }
 
 int slot_unbind(struct slot_manager *sm, uint32_t index)
 {
-    (void)sm;
-    (void)index;
-    return -ENOSYS;
+    if (sm == NULL) {
+        return -EINVAL;
+    }
+    if (index == 0u || index > sm->n_slots) {
+        return -EINVAL;
+    }
+    struct vpad_slot *slot = &sm->slots[index - 1u];
+    if (slot->bound == NULL) {
+        return -ENOENT;
+    }
+    struct source *src = slot->bound;
+    slot->bound = NULL;
+
+    /* Disconnect: neutral state on the pad, pad persists (§5.3). */
+    int rc = 0;
+    if (slot->pad != NULL) {
+        struct gamepad_state neutral;
+        gamepad_state_neutral(&neutral);
+        rc = sink_emit(slot->pad, &neutral);
+        if (rc != 0) {
+            log_error("neutral state report on slot %u after releasing "
+                      "source '%s' failed: %s", index, src->name,
+                      strerror(-rc));
+        }
+    }
+    log_info("slot %u released source '%s'; emitted neutral state", index,
+             src->name);
+    return rc;
+}
+
+int slot_find_by_source(const struct slot_manager *sm,
+                        const struct source *src)
+{
+    if (sm == NULL || src == NULL) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < sm->n_slots; i++) {
+        if (sm->slots[i].bound == src) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+int slot_emit_state(const struct slot_manager *sm, uint32_t index,
+                    const struct gamepad_state *state)
+{
+    if (sm == NULL || state == NULL) {
+        return -EINVAL;
+    }
+    if (index == 0u || index > sm->n_slots) {
+        return -EINVAL;
+    }
+    struct sink *pad = sm->slots[index - 1u].pad;
+    if (pad == NULL) {
+        return -EINVAL;
+    }
+    return sink_emit(pad, state);
 }

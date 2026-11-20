@@ -43,10 +43,27 @@ int slot_manager_emit_neutral(const struct slot_manager *sm);
  * initialized manager. */
 void slot_manager_shutdown(struct slot_manager *sm);
 
-/* Lowest slot index (1-based) with no bound source (M2). */
+/* Lowest slot with no bound source (M2). out_index is 1-based, matching
+ * the [slotN] numbering. Returns 0, -ENOSPC when all slots are taken, or
+ * -EINVAL for invalid arguments. */
 int slot_first_free(const struct slot_manager *sm, uint32_t *out_index);
 
-/* Clears a binding and emits neutral state (M2). */
+/* Binds a source to a slot (M2). index is 1-based. Returns 0, -EBUSY when
+ * the slot already has a source, or -EINVAL. */
+int slot_bind(struct slot_manager *sm, uint32_t index, struct source *src);
+
+/* Clears a binding and emits the neutral state to the pad (M2); the pad
+ * itself persists (§5.3). index is 1-based. Returns 0 or a negative errno
+ * (-ENOENT when the slot is not bound, -EINVAL for invalid arguments). */
 int slot_unbind(struct slot_manager *sm, uint32_t index);
+
+/* 0-based index of the slot bound to src, or -1 (M2). */
+int slot_find_by_source(const struct slot_manager *sm,
+                        const struct source *src);
+
+/* Emits one full state report to the pad of a slot (M2). index is
+ * 1-based. Returns 0 or a negative errno. */
+int slot_emit_state(const struct slot_manager *sm, uint32_t index,
+                    const struct gamepad_state *state);
 
 #endif /* VPAD_SLOT_H */

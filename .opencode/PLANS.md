@@ -88,6 +88,8 @@ under `SDLController` and PCSX2 can automatically map it.
 
 ## M2 — One physical controller to Slot 1
 
+Status: **complete** (2026-11-20).
+
 Goal: physical input drives the virtual pad, with hotplug and neutral output.
 
 - Enumerate joystick-class evdev devices.
@@ -232,3 +234,45 @@ DSU/`uhid` protocol encoders.
   `resolution = 1`; `sink_config.device_node` override plus
   `--once`/`--uinput-path` flags; udev fallback rule at
   `packaging/99-vpad.rules`.
+- 2026-11-20 — **M2 complete.** Delivered: `source_evdev` backend
+  (open `O_RDWR | O_NONBLOCK`, best-effort `EVIOCSCLOCKID`, `EVIOCGRAB`
+  with the new `[general] grab_failed = skip|continue` policy default
+  `skip`, identity/capability probing via `EVIOCGNAME`/`EVIOCGID`/
+  `EVIOCGPHYS`/`EVIOCGUNIQ`/`EVIOCGBIT`, pure capability-bitmap
+  classification skipping own pads by `v-pad Slot ` name prefix and
+  Steam pads by `28de:11ff`, batched heap-free reads over a fixed
+  64-event buffer, `SYN_DROPPED` resync through `EVIOCGKEY`/`EVIOCGABS`
+  with warn-and-keep on ioctl failure, EOF/`ENODEV` → source gone);
+  built-in default mapping profile as a data-driven `(type, code)` table
+  with range clamping (`mapping_apply` gains the event type because
+  evdev code spaces overlap; `mapping_profile_load` stays `-ENOSYS`
+  for M3); slot binding helpers (`slot_bind`/`slot_unbind`/
+  `slot_find_by_source`/`slot_emit_state`/`slot_first_free`, 1-based
+  config indices, neutral emit on unbind); first-free policy
+  (`policy_init_first_free`, 0-based for callers, `-ENOSPC` when all
+  slots are taken); new `hotplug` module (udev monitor behind
+  `VPAD_HAVE_UDEV` via pkg-config, always-compiled inotify fallback on
+  `/dev/input`, forced-backend test seam); M2 daemon event loop in
+  `main.c` (single epoll: signalfd + hotplug monitor + fixed table of
+  16 sources; startup scan; forward full state per completed batch only
+  on change; EPOLLHUP/`ENODEV` → release slot + neutral emit). New
+  test tool `tests/tools/vpad-fake-source.c` (headless uinput fake
+  physical gamepad, no SDL) driving gated CLI tests: bind on hotplug
+  add, disconnect → neutral release, never binds own pads, and both
+  `grab_failed` behaviors via a two-daemon grab conflict; probe gains
+  `watch --name NAME --duration S [--json] [--expect-changes N]` and a
+  gated daemon↔probe forwarding test. New/updated unit tests: mapping
+  table + clamping + type/code disambiguation; source dispatchers,
+  classification, pipe-fake batch/`SYN_DROPPED`/truncation/EOF tests,
+  grab policy on a non-evdev adopted fd; slot binding/unbind neutral
+  emit with state capture in the fake backend; policy selection and
+  exhaustion; hotplug inotify add/remove/filter/queue over a temp dir;
+  config `grab_failed` success + invalid-value paths. Verification:
+  `make test WERROR=1` → ran=89 passed=81 skipped=8 failed=0 (skips:
+  2 real-uinput unit tests, 5 gated CLI fake-source tests, probe suite
+  — this host has no writable `/dev/uinput`, no SDL3 and no libudev
+  headers, so the inotify hotplug path is the active one; all skip
+  paths are exercised every run). New decisions recorded in
+  ARCHITECTURE §4.5 (`grab_failed`), §6.1 (index bases), §8.5
+  (classification rule, resync semantics, change-coalesced full-state
+  emit, hotplug backend choice) and RESEARCH §6.4.

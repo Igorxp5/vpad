@@ -25,6 +25,15 @@ enum vpad_bind_policy {
     VPAD_BIND_FIXED,
 };
 
+/* Behavior when EVIOCGRAB fails on a physical source (M2, pinned in
+ * docs/ARCHITECTURE.md §8.2). Config key: [general] grab_failed.
+ *   skip     - warn and ignore the device (default)
+ *   continue - warn and read the device without exclusive access */
+enum vpad_grab_failure {
+    VPAD_GRAB_FAILED_SKIP = 0,
+    VPAD_GRAB_FAILED_CONTINUE,
+};
+
 struct vpad_slot_config {
     uint32_t index;                    /* 1-based slot number */
     enum vpad_bind_policy bind;
@@ -41,6 +50,7 @@ struct vpad_config {
     uint32_t slots;                    /* 1..VPAD_MAX_SLOTS, default 1 */
     enum vpad_log_level log_level;
     enum vpad_bind_policy auto_bind;   /* default bind for undefined slots */
+    enum vpad_grab_failure grab_failed; /* EVIOCGRAB failure behavior */
     struct vpad_slot_config slot[VPAD_MAX_SLOTS];
     uint32_t n_slots_defined;
     char profiles[VPAD_MAX_PROFILES][VPAD_NAME_MAX];
@@ -60,6 +70,12 @@ struct vpad_config_error {
 
 const char *config_bind_policy_name(enum vpad_bind_policy policy);
 int config_bind_policy_from_string(const char *text, enum vpad_bind_policy *out);
+
+/* Name/parse helpers for the grab_failed policy (M2). from_string returns
+ * 0 on success, -1 for unknown values. */
+const char *config_grab_failure_name(enum vpad_grab_failure policy);
+int config_grab_failure_from_string(const char *text,
+                                    enum vpad_grab_failure *out);
 
 /* Fills cfg with built-in defaults (slots = 1, log_level = info). */
 void config_set_defaults(struct vpad_config *cfg);

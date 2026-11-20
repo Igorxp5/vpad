@@ -19,6 +19,10 @@ log_level = info
 # Default binding policy for slots without an explicit [slotN] section.
 # Only first-free is implemented (M2); sticky/fixed are planned for M5.
 # auto_bind = first-free
+# Behavior when EVIOCGRAB fails on a physical controller:
+#   skip     - warn and ignore the device (default)
+#   continue - warn and read it without exclusive access
+# grab_failed = skip
 
 [slot1]
 bind = first-free

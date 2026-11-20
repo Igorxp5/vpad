@@ -94,6 +94,32 @@ int config_bind_policy_from_string(const char *text, enum vpad_bind_policy *out)
     return -1;
 }
 
+const char *config_grab_failure_name(enum vpad_grab_failure policy)
+{
+    switch (policy) {
+    case VPAD_GRAB_FAILED_SKIP:    return "skip";
+    case VPAD_GRAB_FAILED_CONTINUE: return "continue";
+    }
+    return "unknown";
+}
+
+int config_grab_failure_from_string(const char *text,
+                                    enum vpad_grab_failure *out)
+{
+    if (text == NULL || out == NULL) {
+        return -1;
+    }
+    if (util_str_ieq(text, "skip")) {
+        *out = VPAD_GRAB_FAILED_SKIP;
+        return 0;
+    }
+    if (util_str_ieq(text, "continue")) {
+        *out = VPAD_GRAB_FAILED_CONTINUE;
+        return 0;
+    }
+    return -1;
+}
+
 void config_set_defaults(struct vpad_config *cfg)
 {
     if (cfg == NULL) {
@@ -103,6 +129,7 @@ void config_set_defaults(struct vpad_config *cfg)
     cfg->slots = 1u;
     cfg->log_level = VPAD_LOG_INFO;
     cfg->auto_bind = VPAD_BIND_FIRST_FREE;
+    cfg->grab_failed = VPAD_GRAB_FAILED_SKIP;
     for (uint32_t i = 0; i < VPAD_MAX_SLOTS; i++) {
         cfg->slot[i].index = i + 1u;
         cfg->slot[i].bind = VPAD_BIND_FIRST_FREE;
@@ -414,6 +441,16 @@ static int handle_general_key(struct parser *p, const char *key,
     if (strcmp(key, "auto_bind") == 0) {
         return parse_bind(p, value, line, &p->cfg->auto_bind);
     }
+    if (strcmp(key, "grab_failed") == 0) {
+        if (config_grab_failure_from_string(value, &p->cfg->grab_failed) != 0) {
+            set_error(p, line,
+                      "invalid value for 'grab_failed': '%s' "
+                      "(expected skip or continue)",
+                      value);
+            return -EINVAL;
+        }
+        return 0;
+    }
     warn_at(p, line, "unknown key '%s' in section '[general]'", key);
     return 0;
 }
@@ -694,6 +731,8 @@ void config_print(const struct vpad_config *cfg, FILE *out)
     fprintf(out, "slots = %u\n", cfg->slots);
     fprintf(out, "log_level = %s\n", log_level_name(cfg->log_level));
     fprintf(out, "auto_bind = %s\n", config_bind_policy_name(cfg->auto_bind));
+    fprintf(out, "grab_failed = %s\n",
+            config_grab_failure_name(cfg->grab_failed));
     for (uint32_t i = 0; i < cfg->slots && i < VPAD_MAX_SLOTS; i++) {
         const struct vpad_slot_config *s = &cfg->slot[i];
         fprintf(out, "slot %u: bind = %s, profile = %s%s\n", s->index,

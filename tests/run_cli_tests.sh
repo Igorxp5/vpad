@@ -1,5 +1,5 @@
 #!/bin/sh
-# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0 + M1 scope).
+# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0-M2 scope).
 # Usage: sh run_cli_tests.sh <vpad-binary> <example-ini-path> [repo-dir]
 #
 # Deterministic: HOME/XDG_CONFIG_HOME/VPAD_CONFIG are pointed into a
@@ -183,6 +183,108 @@ else
     else
         bad "SIGTERM shuts the daemon down cleanly (exit 0); rc=$rc log: $(cat "$tmp/daemon.log")"
     fi
+fi
+
+# --- M2 runtime: physical source binding, disconnect and grab policy ----------
+# These integration tests need a writable /dev/uinput (both the daemon pads
+# and the fake physical source are uinput devices) plus the
+# vpad-fake-source test tool (VPAD_FAKE_SOURCE_BIN). Otherwise they skip.
+
+FAKE_SRC=${VPAD_FAKE_SOURCE_BIN:-}
+
+wait_log() {
+    # wait_log <file> <fixed-string needle> <max iterations of 0.5 s>
+    wl_i=0
+    while [ "$wl_i" -lt "$3" ]; do
+        if grep -qF -- "$2" "$1"; then
+            return 0
+        fi
+        sleep 0.5
+        wl_i=$((wl_i + 1))
+    done
+    return 1
+}
+
+if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
+    skip "daemon binds fake physical source" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "disconnect releases slot with neutral state" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "daemon never binds its own virtual pads" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "grab_failed=skip skips a contended device" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "grab_failed=continue reads a contended device" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+else
+    printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m2.ini"
+
+    # Hotplug add -> classification -> first-free bind -> forwarding ->
+    # device destroyed -> release + neutral emit.
+    "$VPAD" --config "$tmp/m2.ini" >"$tmp/m2a.log" 2>&1 &
+    m2a=$!
+    sleep 0.5
+    "$FAKE_SRC" --name "vpad FakeSource Test" --duration 4 --press-at 1 \
+        >"$tmp/fake1.log" 2>&1 &
+    fake1=$!
+    if wait_log "$tmp/m2a.log" "vpad FakeSource Test' bound to slot 1" 20; then
+        ok "daemon binds fake physical source"
+    else
+        bad "daemon binds fake physical source; log: $(cat "$tmp/m2a.log")"
+    fi
+    wait "$fake1" 2>/dev/null
+    if wait_log "$tmp/m2a.log" \
+        "released source 'vpad FakeSource Test'; emitted neutral state" 16; then
+        ok "disconnect releases slot with neutral state"
+    else
+        bad "disconnect releases slot with neutral state; log: $(cat "$tmp/m2a.log")"
+    fi
+    if grep -qF "'v-pad Slot 1' bound" "$tmp/m2a.log"; then
+        bad "daemon must never bind its own virtual pad"
+    else
+        ok "daemon never binds its own virtual pads"
+    fi
+    kill -TERM "$m2a" 2>/dev/null
+    wait "$m2a" 2>/dev/null
+
+    # Grab conflict: daemon A holds the exclusive grab on the fake source;
+    # daemon B must skip (default) or read anyway (continue) per config.
+    "$VPAD" --config "$tmp/m2.ini" >"$tmp/m2b.log" 2>&1 &
+    m2b=$!
+    sleep 0.5
+    "$FAKE_SRC" --name "vpad GrabTarget" --duration 8 --press-at 1 \
+        >"$tmp/fake2.log" 2>&1 &
+    fake2=$!
+    if ! wait_log "$tmp/m2b.log" "vpad GrabTarget' bound to slot 1" 20; then
+        bad "daemon A must grab the fake source; log: $(cat "$tmp/m2b.log")"
+    fi
+    sleep 1
+
+    "$VPAD" --config "$tmp/m2.ini" >"$tmp/m2c.log" 2>&1 &   # default skip
+    m2c=$!
+    if wait_log "$tmp/m2c.log" "grabbing source" 24 && \
+       grep -qF "skipping the device" "$tmp/m2c.log"; then
+        ok "grab_failed=skip skips a contended device"
+    else
+        bad "grab_failed=skip skips a contended device; log: $(cat "$tmp/m2c.log")"
+    fi
+    kill -TERM "$m2c" 2>/dev/null
+    wait "$m2c" 2>/dev/null
+
+    printf '[general]\nslots = 1\ngrab_failed = continue\n' > "$tmp/m2cont.ini"
+    "$VPAD" --config "$tmp/m2cont.ini" >"$tmp/m2d.log" 2>&1 &
+    m2d=$!
+    if wait_log "$tmp/m2d.log" "continuing without exclusive access" 24 && \
+       grep -qF "vpad GrabTarget' bound to slot 1" "$tmp/m2d.log"; then
+        ok "grab_failed=continue reads a contended device"
+    else
+        bad "grab_failed=continue reads a contended device; log: $(cat "$tmp/m2d.log")"
+    fi
+    kill -TERM "$m2d" 2>/dev/null
+    wait "$m2d" 2>/dev/null
+    wait "$fake2" 2>/dev/null
+    kill -TERM "$m2b" 2>/dev/null
+    wait "$m2b" 2>/dev/null
 fi
 
 # --- M1 packaging: udev fallback rule ------------------------------------------

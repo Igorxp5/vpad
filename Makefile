@@ -80,6 +80,7 @@ TEST_SRC := $(wildcard tests/*.c)
 TEST_OBJ := $(patsubst tests/%.c,$(BUILD)/tests/%.o,$(TEST_SRC))
 
 PROBE    := $(BUILD)/vpad-sdl3-probe
+FAKE_SRC := $(BUILD)/vpad-fake-source
 
 # SDL3 is optional: it is only needed by the headless probe test tool.
 PKG_CONFIG := pkg-config
@@ -87,10 +88,18 @@ SDL3_FOUND := $(shell $(PKG_CONFIG) --exists sdl3 2>/dev/null && echo yes)
 SDL3_CFLAGS := $(shell $(PKG_CONFIG) --cflags sdl3 2>/dev/null)
 SDL3_LIBS   := $(shell $(PKG_CONFIG) --libs sdl3 2>/dev/null)
 
+# libudev is optional: with it, hotplug uses a udev monitor; without it,
+# the inotify fallback is compiled in (docs/ARCHITECTURE.md §8.5).
+UDEV_FOUND := $(shell $(PKG_CONFIG) --exists libudev 2>/dev/null && echo yes)
+ifeq ($(UDEV_FOUND),yes)
+CPPFLAGS += -DVPAD_HAVE_UDEV=1 $(shell $(PKG_CONFIG) --cflags libudev 2>/dev/null)
+LDLIBS   += $(shell $(PKG_CONFIG) --libs libudev 2>/dev/null)
+endif
+
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-.PHONY: all test check clean install uninstall probe
+.PHONY: all test check clean install uninstall probe fake-source
 
 all: $(BUILD)/vpad
 
@@ -112,6 +121,14 @@ $(BUILD)/vpad: $(OBJ)
 $(BUILD)/vpad-tests: $(LIB_OBJ) $(TEST_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
+# Headless fake physical gamepad used by the gated M2 integration tests.
+# Creates a joystick-class uinput device ("vpad FakeSource ..."), presses
+# a few controls and destroys it again. No SDL needed.
+fake-source: $(FAKE_SRC)
+
+$(FAKE_SRC): tests/tools/vpad-fake-source.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(LDFLAGS) $(LDLIBS)
+
 # Headless SDL3 probe used by the test suite. Requires system SDL3 via
 # pkg-config; fails early with a clear message when SDL3 is absent.
 probe:
@@ -125,13 +142,14 @@ else
 	@exit 1
 endif
 
-test: $(BUILD)/vpad $(BUILD)/vpad-tests
+test: $(BUILD)/vpad $(BUILD)/vpad-tests $(FAKE_SRC)
 ifeq ($(SDL3_FOUND),yes)
 	$(MAKE) probe
 endif
 	VPAD_BIN="$(CURDIR)/$(BUILD)/vpad" \
 	VPAD_TESTS_BIN="$(CURDIR)/$(BUILD)/vpad-tests" \
 	VPAD_PROBE_BIN="$(CURDIR)/$(PROBE)" \
+	VPAD_FAKE_SOURCE_BIN="$(CURDIR)/$(FAKE_SRC)" \
 	VPAD_REPO_DIR="$(CURDIR)" \
 	sh tests/run_tests.sh
 

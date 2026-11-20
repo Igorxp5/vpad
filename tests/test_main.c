@@ -10,6 +10,7 @@ void suite_config(void);
 void suite_util(void);
 void suite_log(void);
 void suite_identity(void);
+void suite_hotplug(void);
 void suite_mapping(void);
 void suite_policy(void);
 void suite_slot(void);
@@ -23,6 +24,7 @@ int main(void)
     suite_util();
     suite_log();
     suite_identity();
+    suite_hotplug();
     suite_mapping();
     suite_policy();
     suite_slot();

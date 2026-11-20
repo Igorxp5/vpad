@@ -312,6 +312,63 @@ kernel uinput documentation and the host checks noted below.
   uinput fd yields exactly one sync frame on evdev consumers (standard
   uinput usage per the kernel docs example).
 
+### 6.4 evdev source handling facts (M2)
+
+Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
+`include/uapi/linux/input.h`, the kernel `Documentation/input/input.rst`
+(evdev interface) description and the host checks noted below.
+
+- Identity and capabilities come from one open fd: `EVIOCGNAME`,
+  `EVIOCGID` (returns `struct input_id` bustype/vendor/product/version),
+  `EVIOCGPHYS`, `EVIOCGUNIQ` (both optional: absent strings are not an
+  error) and `EVIOCGBIT(type, size)` bitmaps per event type. On a
+  non-evdev fd all of these fail with `ENOTTY` (host check on
+  `/dev/null`, 2026-11-20), which is how "not an evdev device" is
+  detected.
+- `EVIOCSCLOCKID(CLOCK_MONOTONIC)` switches event timestamps to the
+  monotonic clock; treat failure as non-fatal (debug), since the fd may
+  not support it and the timestamp is not used for forwarding decisions.
+- `EVIOCGRAB` is one-owner-per-device: a second grab from another
+  process (or another v-pad instance) fails with `EBUSY`. Closing the
+  fd releases the grab implicitly; there is no separate release ioctl.
+  A grabbed device remains openable and readable by others if the
+  owner did not grab them first, so `grab_failed = continue` only
+  skips exclusivity, not access.
+- `EVIOCGKEY` returns one packed bitmap of current key/button states
+  (nonzero = pressed, including `BTN_*`); `EVIOCGABS(code)` returns
+  `struct input_absinfo` whose `value` field is the current axis value.
+  These are the only reliable way to rebuild state after `SYN_DROPPED`:
+  the kernel inserts `SYN_DROPPED`, all events up to the following
+  `SYN_REPORT` are stale and must be discarded, then the ioctls above
+  resupply the current state (kernel evdev description).
+- A read on an evdev fd of a disconnected device fails with `ENODEV`.
+  On a closed pipe (the unit-test fake fd) the same condition appears
+  as a 0-byte read, which the backend maps to `-ENODEV` too.
+- Joystick classification: udev's `input_id` keys `ID_INPUT_JOYSTICK`
+  off capability bits, notably the gamepad button range
+  `BTN_JOYSTICK..BTN_THUMBR` (0x120..0x13c, covering `BTN_SOUTH` and
+  friends) and the X/Y axes plus start/select-style buttons. v-pad's
+  pure classification rule in `source_evdev_has_joystick_bits` mirrors
+  this so it works without libudev.
+  Reference: systemd `src/udev/udev-builtin-input_id.c`.
+- Node lifecycle is asynchronous: udev/mdev creates and removes
+  `/dev/input/eventN` after the kernel registers/unregisters the device.
+  An inotify watch of the directory therefore sees `IN_CREATE`/`IN_DELETE`
+  slightly after (un)registration, and a failed open right after
+  `IN_CREATE` is expected (device may already be gone) — log and retry
+  on the next event. A udev monitor (libudev, filtered to the input
+  subsystem) is the richer alternative and is used when built with
+  `VPAD_HAVE_UDEV`; the inotify fallback is always compiled in.
+- Host check (2026-11-20, Fedora): `/dev/input/event*` nodes are
+  `crw-rw---- root input`; group membership is the documented access
+  path (AGENTS.md: no root for normal operation).
+- The evdev code spaces overlap: `ABS_X` (0x00) and `KEY_*` codes
+  0x00/0x01 exist; a mapping table keyed on the code alone can confuse
+  a keyboard key with an axis. The mapping lookup key is
+  `(event type, code)`.
+- Steam's virtual gamepad identity (`28de:11ff`) is from §5.2; own pads
+  are recognized by the `v-pad Slot ` name prefix from §6.2.
+
 ## 7. User-space vs kernel-space
 
 ### 7.1 User-space with uinput
@@ -504,6 +561,12 @@ Each risk and its mitigation is tracked in `ARCHITECTURE.md` and `PLANS.md`.
   <https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices>
 - Linux uinput:
   <https://docs.kernel.org/input/uinput.html>
+- Linux evdev interface (input.rst):
+  <https://docs.kernel.org/input/input.html>
+- Input event codes:
+  <https://docs.kernel.org/input/event-codes.html>
+- systemd udev input classification (`udev-builtin-input_id.c`):
+  <https://github.com/systemd/systemd/blob/main/src/udev/udev-builtin-input_id.c>
 - Linux uhid:
   <https://docs.kernel.org/hid/uhid.html>
 - SDL Linux notes:

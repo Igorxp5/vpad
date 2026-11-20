@@ -107,6 +107,7 @@ not yet installed.
 │   ├── identity.c / identity.h
 │   ├── source.c / source.h
 │   ├── source_evdev.c / source_evdev.h
+│   ├── hotplug.c / hotplug.h
 │   ├── mapping.c / mapping.h
 │   ├── slot.c / slot.h
 │   ├── policy.c / policy.h
@@ -121,6 +122,7 @@ not yet installed.
 │   ├── test_util.c
 │   ├── test_log.c
 │   ├── test_identity.c
+│   ├── test_hotplug.c
 │   ├── test_mapping.c
 │   ├── test_policy.c
 │   ├── test_slot.c
@@ -131,7 +133,8 @@ not yet installed.
 │   ├── run_cli_tests.sh
 │   ├── run_probe_tests.sh
 │   └── tools/
-│       └── vpad-sdl3-probe.c
+│       ├── vpad-sdl3-probe.c
+│       └── vpad-fake-source.c   (M2 headless fake physical gamepad)
 └── packaging/
     ├── 99-vpad.rules         (M1 udev fallback classification)
     ├── vpad.service          (arrives with M4)
@@ -229,7 +232,7 @@ struct sink_ops {
 struct policy_ops {
     int  (*on_source_added)(struct policy *pol, struct source *src);
     void (*on_source_removed)(struct policy *pol, struct source *src);
-    int  (*select_slot)(struct policy *pol, struct source *src);
+    int  (*select_slot)(struct policy *pol, const struct source *src);
 };
 ```
 
@@ -261,6 +264,26 @@ The slot manager allocates one backend object per slot with `calloc`
 backend, also the deterministic fault-injection seam used by tests),
 `slot_manager_init()` (uinput convenience wrapper),
 `slot_manager_emit_neutral()` and `slot_manager_shutdown()`.
+
+M2 pins the remaining contracts (`src/source_evdev.c`, `src/mapping.h`,
+`src/hotplug.h`, `src/policy.h`):
+
+- `source_ops.read` returns the number of completed `SYN_REPORT` batches
+  consumed by one call (>= 0) or negative errno (`-EAGAIN` nothing
+  available, `-ENODEV` source gone). State accumulates in `src->state`
+  across calls.
+- `mapping_apply(profile, ev_type, code, value, out)` keys on
+  `(ev_type, code)` — the event type is part of the lookup key because
+  evdev code spaces overlap (§8.5).
+- `struct policy` is `{ const struct policy_ops *ops; struct slot_manager
+  *slots; }`; `policy_init_first_free()` prepares an instance. Policy
+  callbacks return/select 0-based slot indices; the `slot_*` API is
+  1-based (§6.1).
+- The `hotplug` module exposes `hotplug_init()` (udev monitor when built
+  with `VPAD_HAVE_UDEV`, else inotify fallback),
+  `hotplug_init_inotify()` as the deterministic test seam,
+  `hotplug_fd()` for epoll registration and `hotplug_next()` decoding
+  add/remove events for `/dev/input/event*` nodes.
 
 ## 4. Configuration
 
@@ -465,6 +488,10 @@ Pinned down while implementing M0 (`src/config.c`, `src/main.c`):
   `[device "..."]` `slot`, `profile`. `bind`/`auto_bind` accept
   `first-free`, `sticky` and `fixed`; the latter two parse now, warn as not
   yet implemented (M5) and fall back to first-free at runtime.
+- Accepted key added in M2: `[general] grab_failed`
+  (`skip|continue`, default `skip`) selects the behavior when `EVIOCGRAB`
+  fails on a physical source (see §8.2). Invalid values are fatal with
+  file and line, like other bad values.
 - Profile names and `profile =` references must match `[A-Za-z0-9._-]+` or
   be `auto`; a reference without a matching `[profile:...]` section is fatal
   (validated after the whole file, so forward references are allowed).
@@ -574,6 +601,19 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
 - On source removed, clear the binding but keep the virtual pad.
 - On reconnect, the controller gets the lowest free slot.
 
+Pinned while implementing M2 (`src/slot.c`, `src/policy.c`):
+
+- Slot index bases: the `slot_*` API (`slot_bind`, `slot_unbind`,
+  `slot_emit_state`, `slot_first_free`) uses 1-based indices matching the
+  `[slotN]` config numbering; `policy_ops.select_slot` and
+  `on_source_added` return 0-based indices for array access. The
+  conversion happens once inside the first-free policy.
+- `slot_bind` fails with `-EBUSY` on an already-bound slot; `slot_unbind`
+  fails with `-ENOENT` on a free slot and emits the neutral state to the
+  pad on success.
+- The policy only selects and binds; emitting forwarded states is the
+  daemon's job (`slot_emit_state`).
+
 ### 6.2 Future policies
 
 - `sticky`: remember identity → slot and reclaim it on reconnect.
@@ -639,6 +679,52 @@ for this and document any limitation.
 - Close evdev fd.
 - Clear slot binding.
 - Do not destroy the virtual pad.
+
+### 8.5 M2 implementation notes
+
+Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
+`src/mapping.c`, `src/main.c`):
+
+- Candidate classification is capability-bitmap based, independent of udev:
+  a device qualifies when it has `EV_KEY` and any gamepad button code in
+  `BTN_JOYSTICK..BTN_THUMBR` (0x120..0x13c), or as a fallback `ABS_X` +
+  `ABS_Y` plus one of `BTN_SELECT`/`BTN_START`/`BTN_MODE`. Skip rules:
+  name prefix `v-pad Slot ` (own pads) and vendor:product `28de:11ff`
+  (Steam virtual pad).
+- `EVIOCGRAB` failure behavior is `[general] grab_failed`:
+  `skip` (default) closes the fd and reports the error; `continue` keeps
+  reading without exclusive access. Both log a warning naming the device.
+- `EVIOCSCLOCKID(CLOCK_MONOTONIC)` is best-effort: failure is a debug
+  record, not fatal (older kernels, fake fds).
+- Reads are batched: one `read()` per epoll wakeup over a fixed
+  64-`input_event` buffer, no heap in the hot path. Partial trailing
+  records are logged and ignored. `read()` returning 0 means the device
+  disappeared: `-ENODEV`.
+- `SYN_DROPPED`: events up to the next `SYN_REPORT` are discarded; the
+  authoritative state is rebuilt with `EVIOCGKEY` (buttons) and
+  `EVIOCGABS` (each mapped axis code). If those ioctls fail, the last
+  known state is kept and a warning is logged.
+- The forwarder emits one full virtual-pad state report per completed
+  input batch, but only when the mapped state actually changed since the
+  last emit (`memcmp` against the per-source last-emitted state).
+- The mapping lookup key is `(ev_type, code)`, not the code alone: evdev
+  code spaces overlap (`ABS_*` vs `KEY_*`). `mapping_apply` therefore
+  takes the event type explicitly. M2 ships only the built-in default
+  profile (identity mapping of standard Xbox-like codes with clamping);
+  `mapping_profile_load` stays `-ENOSYS` until M3.
+- Hotplug backend: a udev monitor (input subsystem filter) when v-pad is
+  built with libudev (`VPAD_HAVE_UDEV`, set by the Makefile via
+  pkg-config); otherwise an inotify watch of `/dev/input`
+  (`IN_CREATE|IN_DELETE|IN_MOVED_TO|IN_MOVED_FROM`, filtered to
+  `event*` names). Both decode to add/remove events for
+  `/dev/input/event*` nodes; the inotify path is the always-available
+  fallback and is exercised directly by the unit tests.
+- The daemon keeps a fixed table of 16 `source_evdev` slots (no heap in
+  the event hot path) and a single epoll: signalfd (SIGINT/SIGTERM),
+  the hotplug monitor and one fd per open source. A startup scan of
+  `/dev/input` covers devices present before start; hotplug add/remove
+  keeps the table current. `EPOLLHUP`/`EPOLLERR` or `-ENODEV` release
+  the slot with a neutral emit.
 
 ## 9. Errors and logging
 
@@ -723,12 +809,18 @@ Every feature must have tests for:
 No hardware required:
 
 - config path resolution and precedence;
-- INI parsing, defaults, unknown keys, invalid values, line numbers;
+- INI parsing, defaults, unknown keys, invalid values, line numbers
+  (including the M2 `grab_failed` key);
 - mapping of buttons, axes, hats, triggers, inverted axes, deadzones;
 - composite identity parsing/matching;
 - first-free policy selection, no-free-slot, disconnect/reconnect;
 - neutral state generation;
-- FF request translation logic where isolated from the kernel.
+- FF request translation logic where isolated from the kernel;
+- evdev candidate classification over in-memory capability bitmaps;
+- hotplug inotify backend over a temp directory (forced backend seam);
+- evdev batch decoding, `SYN_DROPPED` resync, truncated records and
+  disappearing sources through a deterministic fake fd (a non-blocking
+  pipe adopted with `source_evdev_init_fd`).
 
 ### 12.2 Integration tests
 
@@ -751,6 +843,19 @@ order logs, SIGTERM shutdown, uinput error paths). The SDL3 probe item
 runs through `run_probe_tests.sh` against a live daemon. All hardware-
 dependent tests exit `77` (skip) when `/dev/uinput` or SDL3 is
 unavailable.
+
+Since M2 the forwarding and disconnect items are automated too, using
+`tests/tools/vpad-fake-source.c`: a headless uinput producer (no SDL)
+that creates a joystick-class device ("vpad FakeSource ..."), presses and
+releases controls on a schedule and destroys the device again. The CLI
+suite (gated on a writable `/dev/uinput` plus the tool) verifies
+hotplug-add → classification → first-free bind, disconnect → slot
+release with neutral emit, that the daemon never binds its own
+`v-pad Slot *` pads, and both `grab_failed` behaviors by running two
+daemons against one grabbed fake source. The probe suite adds a
+daemon↔probe test: the fake source drives the virtual pad and
+`watch --name "v-pad Slot 1" --expect-changes N` asserts SDL sees the
+forwarded button/axis changes.
 
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.
@@ -780,9 +885,14 @@ M0 status of the probe: argument validation runs before any SDL call, so the
 usage-error path (exit `2`) is testable everywhere. `list`, `info` and
 `assert` (count, name, GUID, VID/PID/version, `--unique`, `--json`,
 `--timeout`, and a heuristic `--xbox-mapping` check that the SDL mapping
-string places A on button 0 and X on button 2) are implemented. `watch` and
-`rumble` exist as CLI stubs that validate their arguments and report
-themselves as not implemented until M2 and M4 respectively.
+string places A on button 0 and X on button 2) are implemented.
+
+Since M2, `watch` is implemented: it opens the target pad (by `--name`, or
+the first gamepad), polls SDL events for `--duration` seconds (default 5),
+records gamepad button/axis change and device-removed events with
+millisecond timestamps, prints them (`--json` supported) and fails with
+exit `1` when `--expect-changes N` is given and fewer changes were
+observed. `rumble` remains a CLI stub until M4.
 
 ### 12.3 Manual test matrix
 

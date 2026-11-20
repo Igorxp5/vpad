@@ -125,6 +125,7 @@ static int test_defaults(void)
     config_set_defaults(&cfg);
     EXPECT_EQ_INT(cfg.slots, 1u);
     EXPECT_EQ_INT(cfg.log_level, VPAD_LOG_INFO);
+    EXPECT_EQ_INT(cfg.grab_failed, VPAD_GRAB_FAILED_SKIP);
     EXPECT_EQ_INT(cfg.from_file, false);
     EXPECT_EQ_INT(cfg.path[0], '\0');
     EXPECT_EQ_INT(cfg.warnings, 0u);
@@ -261,6 +262,62 @@ static int test_invalid_values(void)
     config_set_defaults(&cfg);
     EXPECT(config_load_file(&cfg, p5, false, &err) < 0);
     EXPECT(strstr(err.message, "bind") != NULL);
+
+    const char *p6 = write_file("grab.ini", "[general]\ngrab_failed = maybe\n");
+    EXPECT(p6 != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, p6, false, &err) < 0);
+    EXPECT(strstr(err.message, "grab_failed") != NULL);
+    return 0;
+}
+
+/* --- grab_failed policy key (M2) --------------------------------------------- */
+
+static int test_grab_failed(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    const char *path = write_file("grabok.ini",
+        "[general]\ngrab_failed = CONTINUE\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT_EQ_INT(cfg.grab_failed, VPAD_GRAB_FAILED_CONTINUE);
+
+    enum vpad_grab_failure pol = VPAD_GRAB_FAILED_SKIP;
+    EXPECT_EQ_INT(config_grab_failure_from_string("skip", &pol), 0);
+    EXPECT_EQ_INT(pol, VPAD_GRAB_FAILED_SKIP);
+    EXPECT_EQ_INT(config_grab_failure_from_string("Continue", &pol), 0);
+    EXPECT_EQ_INT(pol, VPAD_GRAB_FAILED_CONTINUE);
+    EXPECT_EQ_INT(config_grab_failure_from_string("nope", &pol), -1);
+    EXPECT_EQ_INT(config_grab_failure_from_string(NULL, &pol), -1);
+    EXPECT_EQ_INT(config_grab_failure_from_string("skip", NULL), -1);
+    EXPECT(strcmp(config_grab_failure_name(VPAD_GRAB_FAILED_SKIP), "skip") == 0);
+    EXPECT(strcmp(config_grab_failure_name(VPAD_GRAB_FAILED_CONTINUE),
+                  "continue") == 0);
+
+    /* config_print shows the effective value (used by --check-config). */
+    config_set_defaults(&cfg);
+    char tmppath[512];
+    snprintf(tmppath, sizeof(tmppath), "%s/print.ini", t_base);
+    FILE *f = fopen(tmppath, "w");
+    EXPECT(f != NULL);
+    config_print(&cfg, f);
+    if (fclose(f) != 0) {
+        SKIP("print file close failed");
+    }
+    f = fopen(tmppath, "r");
+    EXPECT(f != NULL);
+    char buf[4096];
+    size_t got = fread(buf, 1, sizeof(buf) - 1u, f);
+    buf[got] = '\0';
+    if (fclose(f) != 0) {
+        SKIP("print file re-read failed");
+    }
+    EXPECT(strstr(buf, "grab_failed = skip\n") != NULL);
     return 0;
 }
 
@@ -480,6 +537,7 @@ void suite_config(void)
     RUN(test_case_insensitive_keys);
     RUN(test_malformed_reports_file_and_line);
     RUN(test_invalid_values);
+    RUN(test_grab_failed);
     RUN(test_undefined_profile_reference);
     RUN(test_slot_section_exceeds_slots);
     RUN(test_duplicate_slot_section);

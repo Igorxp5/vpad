@@ -7,7 +7,8 @@
  * Commands:
  *   list [--json]
  *   info (--name NAME | --index N) [--json]
- *   watch [--json] [--duration SECONDS]        (stub until M2)
+ *   watch [--name NAME] [--json] [--duration SECONDS]
+ *         [--expect-changes N]                 (M2)
  *   rumble (--name NAME | --index N) ...       (stub until M4)
  *   assert [--count N] [--name NAME] [--guid GUID] [--vid HEX] [--pid HEX]
  *          [--version HEX] [--xbox-mapping] [--unique] [--timeout SEC]
@@ -73,7 +74,8 @@ static void usage(FILE *out)
             "commands:\n"
             "  list [--json]\n"
             "  info (--name NAME | --index N) [--json]\n"
-            "  watch [--json] [--duration SECONDS]      (stub until M2)\n"
+            "  watch [--name NAME] [--json] [--duration SECONDS]\n"
+            "        [--expect-changes N]     observe button/axis changes\n"
             "  rumble (--name NAME | --index N) [--strong V] [--weak V]\n"
             "         [--duration MS]                   (stub until M4)\n"
             "  assert [--count N] [--name NAME] [--guid GUID] [--vid HEX]\n"
@@ -401,6 +403,134 @@ static int cmd_assert(const struct assert_filter *f, uint32_t timeout_s,
     }
 }
 
+/* --- watch: observe forwarded changes through SDL ---------------------------- */
+
+#define MAX_WATCH_CHANGES 512
+
+struct watch_change {
+    Uint64 t_ms;
+    char kind[8];                    /* "button" | "axis" | "removed" */
+    int index;
+    int32_t value;
+};
+
+static int cmd_watch(const char *name, uint32_t duration_s,
+                     bool has_expect, uint32_t expect, bool json)
+{
+    struct gamepad_record recs[MAX_GAMEPADS];
+    char err[256];
+    int n = enumerate(recs, err, sizeof(err));
+    if (n < 0) {
+        fprintf(stderr, "probe: %s\n", err);
+        return EXIT_ENV;
+    }
+
+    const struct gamepad_record *target = NULL;
+    if (name != NULL) {
+        for (int i = 0; i < n; i++) {
+            if (strcmp(recs[i].name, name) == 0) {
+                target = &recs[i];
+                break;
+            }
+        }
+    } else if (n > 0) {
+        target = &recs[0];
+    }
+    if (target == NULL) {
+        fprintf(stderr, "probe: no gamepad to watch\n");
+        return EXIT_ASSERT;
+    }
+
+    SDL_Gamepad *pad = SDL_OpenGamepad(target->id);
+    if (pad == NULL) {
+        fprintf(stderr, "probe: opening gamepad '%s' failed: %s\n",
+                target->name, SDL_GetError());
+        return EXIT_ENV;
+    }
+
+    struct watch_change changes[MAX_WATCH_CHANGES];
+    memset(changes, 0, sizeof(changes));
+    int count = 0;
+
+    Uint64 t0 = SDL_GetTicks();
+    Uint64 deadline = t0 + ((Uint64)duration_s * 1000u);
+    bool removed = false;
+
+    while (SDL_GetTicks() < deadline && !removed) {
+        SDL_Event ev;
+        if (!SDL_PollEvent(&ev)) {
+            SDL_Delay(10);
+            continue;
+        }
+        if (ev.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+            ev.type != SDL_EVENT_GAMEPAD_BUTTON_UP &&
+            ev.type != SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+            ev.type != SDL_EVENT_GAMEPAD_REMOVED) {
+            continue;
+        }
+        if (ev.ggamepad.which != target->id) {
+            continue;
+        }
+        if (count >= MAX_WATCH_CHANGES) {
+            continue;
+        }
+        struct watch_change *c = &changes[count];
+        c->t_ms = SDL_GetTicks() - t0;
+        if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+            ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            snprintf(c->kind, sizeof(c->kind), "button");
+            c->index = (int)ev.gbutton.button;
+            c->value = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ? 1 : 0;
+        } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+            snprintf(c->kind, sizeof(c->kind), "axis");
+            c->index = (int)ev.gaxis.axis;
+            c->value = ev.gaxis.value;
+        } else {
+            snprintf(c->kind, sizeof(c->kind), "removed");
+            c->index = -1;
+            c->value = 0;
+            removed = true;
+        }
+        count++;
+    }
+    SDL_CloseGamepad(pad);
+
+    Uint64 elapsed = SDL_GetTicks() - t0;
+    bool ok = !has_expect || (uint32_t)count >= expect;
+
+    if (json) {
+        char esc_name[512];
+        json_escape(target->name, esc_name, sizeof(esc_name));
+        printf("{\n  \"watched\": {\"name\": \"%s\", \"id\": %" PRId32 "},\n",
+               esc_name, target->id);
+        printf("  \"duration_ms\": %" PRIu64 ",\n  \"change_count\": %d,\n",
+               elapsed, count);
+        printf("  \"changes\": [\n");
+        for (int i = 0; i < count; i++) {
+            printf("%s    {\"t_ms\": %" PRIu64 ", \"kind\": \"%s\","
+                   " \"index\": %d, \"value\": %" PRId32 "}",
+                   i > 0 ? ",\n" : "", changes[i].t_ms, changes[i].kind,
+                   changes[i].index, changes[i].value);
+        }
+        printf("\n  ]\n}\n");
+    } else {
+        printf("watching '%s' for %" PRIu64 " ms: %d change(s)\n",
+               target->name, elapsed, count);
+        for (int i = 0; i < count; i++) {
+            printf("  t=%" PRIu64 "ms %s %d -> %" PRId32 "\n",
+                   changes[i].t_ms, changes[i].kind, changes[i].index,
+                   changes[i].value);
+        }
+    }
+    if (!ok) {
+        fprintf(stderr,
+                "probe: observed %d change(s), expected at least %u\n",
+                count, expect);
+        return EXIT_ASSERT;
+    }
+    return EXIT_PASS;
+}
+
 /* --- argument parsing (before any SDL call, so usage errors always
  * return 2 even on machines without SDL3 device access) ------------------- */
 
@@ -425,6 +555,8 @@ int main(int argc, char **argv)
     bool xbox = false, unique = false;
     uint32_t timeout_s = 0;
     uint32_t duration = 0;
+    bool has_expect = false;
+    uint32_t expect_changes = 0;
     uint32_t strong = 0, weak = 0;
 
     for (int i = 2; i < argc; i++) {
@@ -492,6 +624,13 @@ int main(int argc, char **argv)
                 fprintf(stderr, "probe: invalid --duration '%s'\n", value);
                 return EXIT_USAGE;
             }
+        } else if (strcmp(arg, "--expect-changes") == 0) {
+            if (parse_u32_strict(value, 10, &expect_changes) != 0) {
+                fprintf(stderr, "probe: invalid --expect-changes '%s'\n",
+                        value);
+                return EXIT_USAGE;
+            }
+            has_expect = true;
         } else if (strcmp(arg, "--strong") == 0) {
             if (parse_u32_strict(value, 10, &strong) != 0) {
                 fprintf(stderr, "probe: invalid --strong '%s'\n", value);
@@ -510,7 +649,7 @@ int main(int argc, char **argv)
         i++;
     }
 
-    (void)duration;
+    (void)has_index;                         /* watch/info use it above */
     (void)strong;
     (void)weak;
 
@@ -577,13 +716,17 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(cmd, "watch") == 0) {
-        if (name != NULL || has_index) {
-            fprintf(stderr, "probe: watch does not take --name/--index\n");
-            return EXIT_USAGE;
+        if (duration == 0u) {
+            duration = 5u;                   /* default watch window */
         }
-        fprintf(stderr,
-                "probe: 'watch' is not implemented until milestone M2\n");
-        return EXIT_PASS;
+        if (!SDL_Init(SDL_INIT_GAMEPAD)) {
+            fprintf(stderr, "probe: SDL3 gamepad init failed: %s\n",
+                    SDL_GetError());
+            return EXIT_ENV;
+        }
+        int rc = cmd_watch(name, duration, has_expect, expect_changes, json);
+        SDL_Quit();
+        return rc;
     }
 
     if (strcmp(cmd, "rumble") == 0) {

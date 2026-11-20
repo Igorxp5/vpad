@@ -1,5 +1,5 @@
 /* source.h - abstract physical input source. Public interface only.
- * Skeleton: implemented in M2; functions currently return -ENOSYS. */
+ * Implemented in M2; the evdev backend lives in source_evdev.h. */
 #ifndef VPAD_SOURCE_H
 #define VPAD_SOURCE_H
 
@@ -37,6 +37,10 @@ struct source;
 
 struct source_ops {
     int (*open)(struct source *src, const char *path);
+    /* Decodes one read() of evdev events into src->state. Returns the
+     * number of complete SYN_REPORT batches consumed (>= 0), or negative
+     * errno (-EAGAIN when nothing was available, -ENODEV when the source
+     * disappeared). */
     int (*read)(struct source *src, struct gamepad_state *out);
     int (*set_rumble)(struct source *src, uint16_t strong, uint16_t weak);
     void (*close)(struct source *src);
@@ -50,8 +54,8 @@ struct source {
     void *impl;                        /* backend-private data */
 };
 
-/* Dispatchers on src->ops (M2). Return 0 or negative errno; -ENOSYS until
- * a backend exists. */
+/* Dispatchers on src->ops (M2). Return 0 or negative errno; read() returns
+ * the number of completed batches (>= 0) or negative errno. */
 int source_open(struct source *src, const char *path);
 int source_read(struct source *src, struct gamepad_state *out);
 int source_set_rumble(struct source *src, uint16_t strong, uint16_t weak);

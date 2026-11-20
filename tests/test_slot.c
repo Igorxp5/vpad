@@ -19,6 +19,8 @@
 struct fake_pad {
     struct sink base;
     char name[64];
+    struct gamepad_state last_state;   /* last state emitted to this pad */
+    unsigned emit_count;
 };
 
 struct fake_record {
@@ -65,8 +67,9 @@ static int fake_create(struct sink *snk, const struct sink_config *cfg)
 
 static int fake_emit(struct sink *snk, const struct gamepad_state *state)
 {
-    (void)snk;
-    (void)state;
+    struct fake_pad *fp = (struct fake_pad *)snk;
+    fp->last_state = *state;
+    fp->emit_count++;
     f_emit_calls++;
     return 0;
 }
@@ -196,13 +199,90 @@ static int test_slot_rejects_bad_arguments(void)
     return 0;
 }
 
-static int test_slot_m2_stubs(void)
+/* --- M2 binding: first-free, bind, unbind (neutral emit) --------------------- */
+
+static int test_slot_first_free_and_bind(void)
 {
+    fake_reset();
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    cfg.slots = 2u;
+
     struct slot_manager sm;
-    memset(&sm, 0, sizeof(sm));
+    EXPECT_EQ_INT(slot_manager_init_backend(&sm, &cfg, &fake_backend, NULL), 0);
+
     uint32_t idx = 0;
-    EXPECT_EQ_INT(slot_first_free(&sm, &idx), -ENOSYS);
-    EXPECT_EQ_INT(slot_unbind(&sm, 1u), -ENOSYS);
+    EXPECT_EQ_INT(slot_first_free(&sm, &idx), 0);
+    EXPECT_EQ_INT(idx, 1u);
+
+    struct source src1;
+    struct source src2;
+    memset(&src1, 0, sizeof(src1));
+    memset(&src2, 0, sizeof(src2));
+    snprintf(src1.name, sizeof(src1.name), "src1");
+    snprintf(src2.name, sizeof(src2.name), "src2");
+
+    EXPECT_EQ_INT(slot_bind(&sm, 1u, &src1), 0);
+    EXPECT(sm.slots[0].bound == &src1);
+    EXPECT_EQ_INT(slot_bind(&sm, 1u, &src2), -EBUSY);
+    EXPECT_EQ_INT(slot_first_free(&sm, &idx), 0);
+    EXPECT_EQ_INT(idx, 2u);
+
+    /* Invalid indices. */
+    EXPECT_EQ_INT(slot_bind(&sm, 0u, &src2), -EINVAL);
+    EXPECT_EQ_INT(slot_bind(&sm, 3u, &src2), -EINVAL);
+    EXPECT_EQ_INT(slot_bind(&sm, 1u, NULL), -EINVAL);
+
+    /* Slot lookup by source. */
+    EXPECT_EQ_INT(slot_find_by_source(&sm, &src1), 0);
+    EXPECT_EQ_INT(slot_find_by_source(&sm, &src2), -1);
+
+    /* Unbind emits the neutral state to the pad and clears the binding. */
+    unsigned before = ((struct fake_pad *)sm.slots[0].pad)->emit_count;
+    EXPECT_EQ_INT(slot_unbind(&sm, 1u), 0);
+    EXPECT(sm.slots[0].bound == NULL);
+    struct fake_pad *pad0 = (struct fake_pad *)sm.slots[0].pad;
+    EXPECT_EQ_INT(pad0->emit_count, before + 1u);
+    EXPECT_EQ_INT(pad0->last_state.buttons, 0u);
+    EXPECT_EQ_INT(pad0->last_state.lx, 0);
+    EXPECT_EQ_INT(slot_unbind(&sm, 1u), -ENOENT);       /* already free */
+    EXPECT_EQ_INT(slot_unbind(&sm, 0u), -EINVAL);
+    EXPECT_EQ_INT(slot_unbind(&sm, 9u), -EINVAL);
+    EXPECT_EQ_INT(slot_find_by_source(&sm, &src1), -1);
+
+    /* Exhaustion. */
+    EXPECT_EQ_INT(slot_bind(&sm, 1u, &src1), 0);
+    EXPECT_EQ_INT(slot_bind(&sm, 2u, &src2), 0);
+    EXPECT_EQ_INT(slot_first_free(&sm, &idx), -ENOSPC);
+
+    EXPECT_EQ_INT(slot_first_free(NULL, &idx), -EINVAL);
+    EXPECT_EQ_INT(slot_first_free(&sm, NULL), -EINVAL);
+
+    slot_manager_shutdown(&sm);
+    return 0;
+}
+
+static int test_slot_emit_state(void)
+{
+    fake_reset();
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+
+    struct slot_manager sm;
+    EXPECT_EQ_INT(slot_manager_init_backend(&sm, &cfg, &fake_backend, NULL), 0);
+
+    struct gamepad_state st;
+    gamepad_state_neutral(&st);
+    st.buttons = 1u << VPAD_BTN_EAST;
+    st.lx = -1234;
+    EXPECT_EQ_INT(slot_emit_state(&sm, 1u, &st), 0);
+    struct fake_pad *pad0 = (struct fake_pad *)sm.slots[0].pad;
+    EXPECT_EQ_INT(pad0->last_state.buttons, 1u << VPAD_BTN_EAST);
+    EXPECT_EQ_INT(pad0->last_state.lx, -1234);
+    EXPECT_EQ_INT(slot_emit_state(&sm, 2u, &st), -EINVAL);
+    EXPECT_EQ_INT(slot_emit_state(&sm, 1u, NULL), -EINVAL);
+
+    slot_manager_shutdown(&sm);
     return 0;
 }
 
@@ -229,6 +309,7 @@ void suite_slot(void)
     RUN(test_slot_create_in_order);
     RUN(test_slot_partial_failure_rolls_back);
     RUN(test_slot_rejects_bad_arguments);
-    RUN(test_slot_m2_stubs);
+    RUN(test_slot_first_free_and_bind);
+    RUN(test_slot_emit_state);
     RUN(test_slot_real_uinput_wrapper);
 }
