@@ -1,0 +1,641 @@
+# v-pad Architecture
+
+## 1. Summary
+
+v-pad is a userspace C daemon that exposes persistent virtual Xbox 360 gamepads
+through Linux `uinput`. Physical controllers are read through evdev, normalized
+and mapped, then forwarded to a virtual pad in a stable slot. Virtual pads exist
+even when no physical controller is connected and report a neutral state until a
+controller is bound.
+
+Core decisions:
+
+- **Userspace daemon**, not a kernel module.
+- **uinput** output, one virtual pad per configured slot.
+- Default **one** slot; `slots` may be increased (for example to four).
+- All virtual pads expose the **Xbox 360** layout.
+- Binding policy is modular; the first implementation is first-come-first-served.
+- Configuration is INI, overridable via `VPAD_CONFIG`.
+- Build with **GCC 16** and `make`.
+- C17, no C++.
+
+See `docs/RESEARCH.md` for the evidence behind these decisions.
+
+## 2. Build and toolchain
+
+### 2.1 Required toolchain
+
+- **GCC 16** (`gcc-16`) or a compiler explicitly reporting major version 16.
+- GNU `make`.
+- Linux kernel headers (`linux/input.h`, `linux/uinput.h`).
+- Optional: `libudev` development headers for hotplug/enumeration.
+- Optional for the test suite: `pkg-config`.
+
+The Makefile defaults to `CC ?= gcc-16` and must fail early if the compiler is
+not GCC major version 16.
+
+### 2.2 Mandatory flags
+
+Recommended baseline:
+
+```make
+CC      ?= gcc-16
+CSTD    ?= -std=c17
+WARN    ?= -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
+CPPFLAGS+= -D_GNU_SOURCE
+CFLAGS  += $(CSTD) $(WARN) -O2 -g
+LDFLAGS +=
+LDLIBS  +=
+```
+
+Development/test builds may add sanitizers:
+
+```make
+make SANITIZE=1 test
+```
+
+`-Werror` is required in CI (`make WERROR=1 test`) but optional for local
+experimentation.
+
+### 2.3 Make targets
+
+At minimum:
+
+| Target | Purpose |
+| --- | --- |
+| `all` | Build the `vpad` daemon |
+| `test` | Build and run the complete test suite |
+| `check` | Alias for `test` |
+| `clean` | Remove build outputs |
+| `install` | Install binary, example config, systemd unit and udev rules |
+| `uninstall` | Remove installed files |
+
+`make test` must return a non-zero exit code if any test fails.
+
+### 2.4 Source layout
+
+```text
+.
+├── Makefile
+├── AGENTS.md
+├── README.md
+├── .gitignore
+├── .opencode/
+│   └── PLANS.md
+├── docs/
+│   ├── RESEARCH.md
+│   └── ARCHITECTURE.md
+├── src/
+│   ├── main.c
+│   ├── config.c / config.h
+│   ├── log.c / log.h
+│   ├── identity.c / identity.h
+│   ├── source.c / source.h
+│   ├── source_evdev.c / source_evdev.h
+│   ├── mapping.c / mapping.h
+│   ├── slot.c / slot.h
+│   ├── policy.c / policy.h
+│   ├── sink.c / sink.h
+│   ├── sink_uinput.c / sink_uinput.h
+│   ├── ff.c / ff.h
+│   └── util.c / util.h
+├── tests/
+│   ├── test_main.c
+│   ├── test_config.c
+│   ├── test_identity.c
+│   ├── test_mapping.c
+│   ├── test_policy.c
+│   └── ...
+└── packaging/
+    ├── vpad.service
+    ├── vpad.udev
+    └── vpad.ini.example
+```
+
+## 3. Runtime architecture
+
+### 3.1 Data flow
+
+```text
+physical evdev device
+        │  read + EVIOCGRAB
+        ▼
+  source_evdev  ──►  mapping profile  ──►  normalized gamepad_state
+                                                    │
+                                                    ▼
+                                             slot_manager
+                                                    │
+                                                    ▼
+                                             sink_uinput
+                                                    │
+                                                    ▼
+                                  /dev/input/eventN (Xbox 360 pad)
+```
+
+Force feedback flows in the opposite direction:
+
+```text
+virtual pad FF upload/erase/play
+        │
+        ▼
+     ff_bridge
+        │  EVIOCSFF / EV_FF
+        ▼
+physical evdev device
+```
+
+### 3.2 Event loop
+
+The daemon is single-threaded and uses `epoll`:
+
+- evdev file descriptors for physical controllers;
+- uinput file descriptor for FF control events;
+- udev monitor or inotify descriptor for hotplug;
+- `signalfd` for SIGINT/SIGTERM/SIGHUP;
+- optional `timerfd` for reconnect/debounce retries.
+
+No per-event heap allocation in the hot path. State changes are written to the
+virtual pad as a batch followed by one `EV_SYN`/`SYN_REPORT`.
+
+### 3.3 Component responsibilities
+
+| Component | Responsibility |
+| --- | --- |
+| `config` | Parse/validate INI, resolve path, defaults |
+| `identity` | Build composite physical identity from udev/sysfs |
+| `source` | Abstract physical input source |
+| `source_evdev` | Open/read/grab physical evdev device; resync state |
+| `mapping` | Convert physical controls to normalized gamepad state |
+| `slot` | Own N virtual pads and their bound sources |
+| `policy` | Choose a slot for a source; first-free now, sticky/fixed later |
+| `sink` | Abstract output device |
+| `sink_uinput` | Create/emit Xbox 360 uinput device; handle FF callbacks |
+| `ff` | Translate virtual FF effects to physical FF |
+| `main` | CLI, signal handling, event loop, lifecycle |
+
+### 3.4 Interfaces
+
+```c
+struct gamepad_state {
+    uint32_t buttons;
+    int16_t  lx, ly;
+    int16_t  rx, ry;
+    uint8_t  lt, rt;
+    int8_t   hat_x, hat_y;
+    /* Future: accel/gyro, touchpad, battery. */
+};
+
+struct source_ops {
+    int  (*open)(struct source *src, const char *path);
+    int  (*read)(struct source *src, struct gamepad_state *out);
+    int  (*set_rumble)(struct source *src, uint16_t strong, uint16_t weak);
+    void (*close)(struct source *src);
+};
+
+struct sink_ops {
+    int  (*create)(struct sink *snk, const struct sink_config *cfg);
+    int  (*emit)(struct sink *snk, const struct gamepad_state *state);
+    int  (*handle_ff)(struct sink *snk, struct ff_request *req);
+    void (*destroy)(struct sink *snk);
+};
+
+struct policy_ops {
+    int  (*on_source_added)(struct policy *pol, struct source *src);
+    void (*on_source_removed)(struct policy *pol, struct source *src);
+    int  (*select_slot)(struct policy *pol, struct source *src);
+};
+```
+
+The slot manager owns virtual pads; the policy only selects an index. This keeps
+future policies independent of uinput and mapping code.
+
+## 4. Configuration
+
+### 4.1 Path resolution
+
+Priority:
+
+1. `--config <path>`
+2. `VPAD_CONFIG` environment variable
+3. `$XDG_CONFIG_HOME/vpad/vpad.ini`
+4. `$HOME/.config/vpad/vpad.ini`
+5. `/etc/vpad/vpad.ini`
+
+Recommended default for a user service: `~/.config/vpad/vpad.ini`.
+Recommended for a system service: `/etc/vpad/vpad.ini`.
+
+The daemon must fail with a clear error if an explicitly requested config file
+does not exist. If no config exists at all, use built-in defaults and log a
+notice.
+
+### 4.2 INI schema
+
+Use a simple INI parser (for example `inih`) or an equivalent small C parser.
+Section names are case-sensitive. Keys are case-insensitive. Unknown keys are
+warnings, not fatal errors. Invalid values are fatal with file/line context.
+
+Example:
+
+```ini
+[general]
+slots = 1
+log_level = info
+# auto_bind = first-free
+
+[slot1]
+bind = first-free
+profile = auto
+
+# Optional per-unit binding for future sticky/fixed policies:
+# [device "uniq:aa:bb:cc:dd:ee:ff"]
+# slot = 1
+# profile = dualshock4
+
+[profile:xbox360]
+match = vidpid:045e:028e
+
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ
+
+[profile:dualshock4]
+match = vidpid:054c:09cc
+
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ
+lt_button = BTN_TL2
+rt_button = BTN_TR2
+
+[profile:generic]
+# Fallback based on standard evdev codes.
+a = BTN_SOUTH
+b = BTN_EAST
+x = BTN_NORTH
+y = BTN_WEST
+lb = BTN_TL
+rb = BTN_TR
+back = BTN_SELECT
+start = BTN_START
+guide = BTN_MODE
+ls = BTN_THUMBL
+rs = BTN_THUMBR
+dpad_up = ABS_HAT0Y:-1
+dpad_down = ABS_HAT0Y:1
+dpad_left = ABS_HAT0X:-1
+dpad_right = ABS_HAT0X:1
+left_x = ABS_X
+left_y = ABS_Y
+right_x = ABS_RX
+right_y = ABS_RY
+lt = ABS_Z
+rt = ABS_RZ
+```
+
+### 4.3 Mapping values
+
+Values are symbolic evdev names, never raw numbers:
+
+- Buttons: `BTN_SOUTH`, `BTN_EAST`, `BTN_NORTH`, `BTN_WEST`, `BTN_TL`, etc.
+- Axes: `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`, `ABS_Z`, `ABS_RZ`.
+- Hats: `ABS_HAT0X:-1`, `ABS_HAT0X:1`, `ABS_HAT0Y:-1`, `ABS_HAT0Y:1`.
+- `none` for an unmapped control.
+- Comma-separated lists for multiple physical inputs to one virtual control:
+  `a = BTN_SOUTH, BTN_A`.
+
+Supported virtual controls:
+
+- buttons: `a`, `b`, `x`, `y`, `lb`, `rb`, `back`, `start`, `guide`, `ls`, `rs`;
+- dpad: `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`;
+- sticks: `left_x`, `left_y`, `right_x`, `right_y`;
+- triggers: `lt`, `rt` (analog) and `lt_button`, `rt_button` (digital fallback).
+
+Axis options (optional, per axis):
+
+```ini
+left_x_invert = false
+left_x_min = -32768
+left_x_max = 32767
+left_x_deadzone = 0
+```
+
+Trigger options:
+
+```ini
+lt_min = 0
+lt_max = 255
+```
+
+Missing physical controls map to neutral values. All virtual pads always expose
+the full Xbox 360 capability set regardless of the physical controller.
+
+### 4.4 Device identity syntax
+
+`[device "..."]` sections use composite identity strings:
+
+```ini
+[device "uniq:aa:bb:cc:dd:ee:ff"]
+[device "serial:ABC123"]
+[device "path:usb-0000:00:14.0-1/input0"]
+[device "vidpid:054c:09cc"]
+[device "name:DualShock 4"]
+```
+
+Identity precedence for a connected device:
+
+1. `uniq` (Bluetooth MAC);
+2. USB serial;
+3. physical path;
+4. VID/PID + name;
+5. session connection order.
+
+`vpad discover` must print all available identity candidates and the generated
+canonical key.
+
+## 5. Virtual devices
+
+### 5.1 Identity
+
+Each slot creates an Xbox 360-compatible uinput device:
+
+```c
+id.bustype = BUS_USB;
+id.vendor  = 0x045e;
+id.product = 0x028e;
+id.version = 0x0114 + slot_index;
+snprintf(name, "v-pad Slot %zu", slot_index + 1);
+UI_SET_PHYS("vpad/slotN");
+```
+
+Do not offset the product ID. A unique version and name keep the SDL GUID unique
+while preserving the Xbox 360 mapping. See `RESEARCH.md` §6.
+
+### 5.2 Capabilities
+
+- `EV_KEY`:
+  `BTN_SOUTH`, `BTN_EAST`, `BTN_NORTH`, `BTN_WEST`, `BTN_TL`, `BTN_TR`,
+  `BTN_SELECT`, `BTN_START`, `BTN_MODE`, `BTN_THUMBL`, `BTN_THUMBR`.
+- `EV_ABS`:
+  - `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`: `-32768..32767`;
+  - `ABS_Z`, `ABS_RZ`: `0..255`;
+  - `ABS_HAT0X`, `ABS_HAT0Y`: `-1..1`.
+- `EV_FF` with `FF_RUMBLE`.
+- `ff_effects_max` set to a reasonable limit (for example 16).
+- `UI_ABS_SETUP` for absinfo.
+- `EV_SYN` after every batch.
+
+### 5.3 Lifetime
+
+- Create all configured virtual pads at startup, in slot order.
+- Keep them alive for the daemon lifetime.
+- On physical disconnect, emit neutral state and keep the virtual pad.
+- Do not destroy/recreate individual pads during normal operation.
+- On daemon exit, destroy pads cleanly with `UI_DEV_DESTROY`.
+
+## 6. Slot and binding policy
+
+### 6.1 First-free policy (initial)
+
+- On source added, choose the lowest slot with no bound source.
+- If no free slot, log a warning and ignore the source.
+- On source removed, clear the binding but keep the virtual pad.
+- On reconnect, the controller gets the lowest free slot.
+
+### 6.2 Future policies
+
+- `sticky`: remember identity → slot and reclaim it on reconnect.
+- `fixed`: `.ini` pins identity → slot.
+- `promote`: a newly connected controller becomes Slot 1.
+
+All policies implement the same `policy_ops` interface.
+
+## 7. Force feedback
+
+Implementation requirements:
+
+- Enable `EV_FF`/`FF_RUMBLE` and `ff_effects_max`.
+- Read `EV_UINPUT` events from the uinput fd.
+- On `UI_FF_UPLOAD`:
+  - `UI_BEGIN_FF_UPLOAD`;
+  - translate/copy the effect to the bound physical device via `EVIOCSFF`;
+  - `UI_END_FF_UPLOAD` with the result.
+- On `UI_FF_ERASE`:
+  - erase on the physical device if supported;
+  - acknowledge with `UI_END_FF_ERASE`.
+- Forward play/stop `EV_FF` events to the physical device.
+- If the physical device does not support the effect type, fall back to
+  `FF_RUMBLE` or ignore.
+- If no physical device is bound, acknowledge and discard.
+
+## 8. Physical device handling
+
+### 8.1 Open and identify
+
+- Enumerate joystick-class evdev devices.
+- Read `EVIOCGNAME`, `EVIOCGID`, `EVIOCGPHYS`, `EVIOCGUNIQ`, and capabilities.
+- Skip:
+  - the daemon's own `v-pad Slot *` devices;
+  - Steam virtual pads (`28de:11ff`);
+  - non-joystick devices.
+- Build composite identity and match a profile.
+
+### 8.2 Exclusive access
+
+- Open with `O_RDWR | O_NONBLOCK`.
+- Call `EVIOCGRAB` after a successful open.
+- If grab fails, log and either continue without grab (config option) or skip the
+  device. Default: skip and warn.
+- Release the grab on close.
+
+`EVIOCGRAB` does not hide the device from hidraw/hidapi. Test physical controllers
+for this and document any limitation.
+
+### 8.3 Event processing
+
+- Set `EVIOCSCLOCKID(CLOCK_MONOTONIC)`.
+- Handle `SYN_DROPPED` by resyncing:
+  - `EVIOCGKEY` for buttons;
+  - `EVIOCGABS` for axes.
+- Ignore unsupported codes.
+- Normalize values through the active mapping profile.
+- Emit one batch per `SYN_REPORT`.
+
+### 8.4 Disconnect
+
+- Emit neutral state to the virtual pad.
+- Close evdev fd.
+- Clear slot binding.
+- Do not destroy the virtual pad.
+
+## 9. Errors and logging
+
+Use a small leveled logger (`error`, `warn`, `info`, `debug`, `trace`).
+
+Fatal startup errors:
+
+- config parse error for an explicitly requested file;
+- no access to `/dev/uinput`;
+- failure to create a virtual pad;
+- invalid `slots` value.
+
+Non-fatal runtime errors:
+
+- permission failure opening a physical device (warn, retry on next hotplug);
+- `EVIOCGRAB` failure (warn; configurable behavior);
+- unknown evdev code (debug);
+- FF translation failure (debug/warn);
+- source disappears mid-read (info).
+
+The daemon must exit cleanly on SIGINT/SIGTERM and destroy all virtual devices.
+
+## 10. Permissions and packaging
+
+### 10.1 udev
+
+Ship rules that:
+
+- grant a `vpad` group or `uaccess` access to `/dev/uinput`;
+- grant the same group access to joystick-class input devices;
+- optionally set `ID_INPUT_JOYSTICK=1` for `v-pad Slot *` as a fallback.
+
+Example (to be refined during packaging):
+
+```udev
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="vpad", MODE="0660"
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="vpad", MODE="0660"
+SUBSYSTEM=="input", ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
+```
+
+Do not make `/dev/uinput` world-writable.
+
+### 10.2 systemd
+
+Provide a user service (`vpad.service`) with:
+
+- `Restart=always`;
+- `RestartSec=1`;
+- `After=graphical-session.target`;
+- suitable sandboxing where possible.
+
+A system service variant may read `/etc/vpad/vpad.ini`.
+
+## 11. Steam integration
+
+v-pad does not implement a Steam backend. It exposes standard Xbox 360 evdev
+pads, which Steam and Proton already consume.
+
+Operational requirements:
+
+- Ignore Steam virtual pads (`28de:11ff`) when enumerating sources.
+- Provide `vpad doctor` to detect Steam virtual pads and print guidance.
+- Document per-game Steam Input settings:
+  - disable Steam Input for Cemu/PCSX2/non-Steam legacy games;
+  - enable it for Steam Input API-only games;
+  - set the Desktop Layout to the Gamepad template.
+- Never edit Steam's undocumented config files automatically.
+
+## 12. Testing strategy
+
+Every feature must have tests for:
+
+1. the successful path;
+2. at least one error/invalid-input path.
+
+### 12.1 Unit tests
+
+No hardware required:
+
+- config path resolution and precedence;
+- INI parsing, defaults, unknown keys, invalid values, line numbers;
+- mapping of buttons, axes, hats, triggers, inverted axes, deadzones;
+- composite identity parsing/matching;
+- first-free policy selection, no-free-slot, disconnect/reconnect;
+- neutral state generation;
+- FF request translation logic where isolated from the kernel.
+
+### 12.2 Integration tests
+
+Require `/dev/uinput` and may be skipped when unavailable:
+
+- create one virtual pad, verify capabilities and identity via evdev ioctls;
+- create multiple pads, verify unique names/versions/GUIDs;
+- verify SDL sees the pad when SDL tools are installed (optional);
+- verify neutral state on source disconnect;
+- verify daemon clean shutdown destroys devices.
+
+Tests must skip with a clear message, not fail, when the environment lacks
+permissions or hardware.
+
+### 12.3 Manual test matrix
+
+- `evtest`, `jstest`, `sdl2-jstest --list`, `fftest`;
+- Cemu: `SDLController` lists the pad and buttons map;
+- PCSX2: automatic mapping and rumble;
+- Steam: native game, Proton game, non-Steam emulator, SIAPI game;
+- SteamOS/Steam Deck: user service and controller access;
+- four physical controllers of different models;
+- suspend/resume and hotplug.
+
+## 13. Coding conventions
+
+- C17 only.
+- One public header per module; no implementation details in headers.
+- No global mutable state beyond the daemon context.
+- Check every syscall; return negative errno-style codes or a project-specific
+  error enum consistently.
+- Avoid `assert()` for runtime error handling; use it only for internal
+  invariants in tests/debug builds.
+- No dynamic allocation in the event hot path.
+- Use `size_t`, fixed-width integer types, and explicit casts.
+- Prefer `snprintf`, `strtol` with error checking, and bounded parsing.
+- Keep mapping tables data-driven.
+- Log reversible, actionable messages.
+
+## 14. Future work
+
+- Sticky and fixed slot policies.
+- Multiple slots (four-player setups).
+- DSU server for Cemu motion.
+- `uhid` output backend for DS4/DualSense/Switch Pro identity, motion and
+  touchpads.
+- Per-application profiles.
+- Control CLI/GUI (`vpad list`, `vpad discover`, `vpad doctor`, `vpad reload`).
+- Persistent virtual devices across daemon restarts via a small kernel sink.

@@ -1,0 +1,472 @@
+# v-pad Research
+
+This document records the research that drives the project. It is the preferred
+source of truth for Linux input behavior, Cemu, PCSX2, Steam, udev, uinput and
+related interfaces. When this document is silent or contradictory, consult the
+upstream sources listed at the end and then update this file.
+
+## 1. Goal and constraints
+
+The project provides persistent virtual gamepads on Linux so that games and
+emulators always see a controller in a predictable slot, independent of which
+physical controller is connected.
+
+Requirements captured so far:
+
+- Default to **one** persistent virtual controller (Slot 1).
+- Allow more slots through configuration; all virtual pads must present the
+  **Xbox 360** layout.
+- Bind physical controllers with a **first-come-first-served** policy initially,
+  but keep the policy modular so sticky/fixed policies can be added later.
+- Provide an `.ini` configuration file whose path can be overridden by an
+  environment variable.
+- Support per-controller mapping from physical buttons/axes to virtual Xbox 360
+  controls.
+- Target both ordinary desktop Linux and SteamOS/Steam Deck.
+- Implement in C and build with **GCC 16** and `make`.
+
+## 2. Linux input stack summary
+
+Linux gamepads normally appear through two interfaces:
+
+- `/dev/input/event*` — evdev. Rich capabilities, force feedback, used by SDL
+  and most modern applications.
+- `/dev/input/js*` — legacy joystick API. Still used by some software.
+
+Most applications use SDL. SDL3 uses hidapi for some popular controllers
+(DualShock/DualSense, Switch Pro, Steam controllers) and evdev for others. SDL
+Gamepad is a mapping layer on top of SDL Joystick; a device must have a mapping
+in SDL's controller database to be reported as a gamepad.
+
+Application-visible APIs:
+
+- `SDL_Joystick` — raw device axes/buttons, little normalization.
+- `SDL_Gamepad` (SDL3; `SDL_GameController` in SDL2) — standardized Xbox-like
+  button/axis names based on the SDL mapping database.
+
+A system-wide virtual gamepad must therefore appear as a normal evdev device
+with a GUID that SDL can map. A userspace `uinput` device can do this.
+
+References:
+
+- <https://wiki.archlinux.org/title/Gamepad>
+- <https://wiki.libsdl.org/SDL3/README-linux>
+- <https://docs.kernel.org/input/uinput.html>
+
+## 3. Cemu: what "SDL Controller" is
+
+Cemu's **SDLController** is not a kernel driver and not a Cemu-specific device
+protocol. It is Cemu's input backend implemented with **SDL3's `SDL_Gamepad`
+API**. Cemu does not parse evdev directly; SDL does.
+
+Relevant source:
+
+- <https://github.com/cemu-project/Cemu/blob/main/src/input/api/SDL/SDLControllerProvider.cpp>
+- <https://github.com/cemu-project/Cemu/blob/main/src/input/api/SDL/SDLController.cpp>
+
+### 3.1 Device enumeration
+
+`SDLControllerProvider::get_controllers()`:
+
+- calls `SDL_GetGamepads()` (SDL's list of mapped gamepads, not raw joysticks);
+- groups devices by `SDL_GUID`;
+- creates one Cemu controller per device, passing the GUID and a per-GUID
+  ordinal (`guid_index`);
+- uses the SDL gamepad name when available.
+
+The Cemu-side identity is:
+
+```text
+<guid_index>_<SDL_GUID_string>
+```
+
+`SDLController::connect()` re-enumerates, finds the Nth gamepad with the stored
+GUID, and opens it with `SDL_OpenGamepad()`.
+
+Consequences:
+
+- A virtual pad must be recognized by SDL as a **gamepad**; otherwise Cemu will
+  not list it.
+- If several virtual pads share the same GUID, Cemu distinguishes them only by
+  enumeration order.
+- If virtual pads are destroyed/recreated individually, the ordinal can shift.
+  Keep all configured virtual pads alive and create them in slot order.
+
+### 3.2 Buttons, axes, rumble and motion
+
+Cemu reads standardized SDL gamepad buttons and axes. It uses:
+
+- `SDL_RumbleGamepad()` for rumble, which reaches Linux as force feedback on the
+  underlying evdev device;
+- `SDL_GamepadHasSensor()`, `SDL_SetGamepadSensorEnabled()` and
+  `SDL_EVENT_GAMEPAD_SENSOR_UPDATE` for accelerometer/gyro;
+- `SDL_GetGamepadGUIDForID()` and `SDL_GetGamepadNameForID()` for identity/name.
+
+A plain `uinput` Xbox 360 pad has no motion sensors. Cemu's motion option will be
+unavailable for it.
+
+### 3.3 DSU Client
+
+Cemu also supports a **DSU Client** API (Cemuhook's UDP motion protocol). It is
+commonly used to supply motion while buttons come from another API. Cemu can
+attach multiple controller entries to one emulated controller, so a virtual SDL
+pad plus a DSU motion source is a viable future design.
+
+Reference:
+
+- <https://cemu.cfw.guide/controller-configuration>
+- <https://wiki.cemu.info/wiki/Motion_controls>
+
+### 3.4 Implications for v-pad
+
+- Emulate a standard Xbox 360 pad so SDL has a mapping.
+- Use a unique name and version per slot so each virtual pad has a unique SDL
+  GUID where possible.
+- Keep the virtual pads present before Cemu starts.
+- Bridge force feedback if rumble is required.
+- Defer motion to a DSU server or a `uhid` DS4/Switch Pro backend.
+
+## 4. PCSX2
+
+PCSX2's Linux input source uses SDL3. Relevant source:
+
+- <https://github.com/PCSX2/pcsx2/blob/master/pcsx2/Input/SDLInputSource.cpp>
+- <https://pcsx2.net/docs/configuration/controllers>
+
+Behavior observed:
+
+- initializes `SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC`;
+- opens gamepads with `SDL_OpenGamepad()` and raw joysticks with
+  `SDL_OpenJoystick()`;
+- assigns an internal `player_id` per controller and may fall back to a free ID;
+- persists device references as `SDL-<player_id>`;
+- supports automatic mapping through SDL gamepad bindings, including vibration;
+- uses SDL haptic/force feedback for rumble.
+
+PCSX2's documentation recommends SDL on Linux. It also documents a "Steam Input
+Hijacking" issue: Steam Input can send desktop keyboard/mouse bindings or create
+an extra emulated controller, causing unexpected input.
+
+Consequences:
+
+- Persistent virtual pads with stable enumeration order keep saved `SDL-N`
+  bindings valid.
+- Virtual pads should look like standard gamepads so automatic mapping works.
+- Steam Input should be disabled per-game for PCSX2 or the desktop layout should
+  be a pass-through gamepad layout.
+
+## 5. Steam and Proton
+
+Steam is a launcher/overlay/input layer, not a gamepad API. Relevant docs:
+
+- <https://wiki.archlinux.org/title/Steam#Steam_Input>
+- <https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices>
+
+### 5.1 Default behavior
+
+By default, Steam leaves controllers alone. Games see the kernel evdev/joystick
+devices directly through SDL, Wine/Proton, or another API.
+
+### 5.2 Steam Input
+
+When Steam Input is enabled for a controller type, Steam can expose:
+
+- a **Steam virtual controller** for games using the Steam Input API;
+- an **emulated Xbox 360 pad** (evdev/joystick) for legacy games;
+- the original controller's evdev device as passthrough.
+
+Steam's virtual gamepad uses VID/PID `0x28de:0x11ff`. On Linux/macOS, Steam
+Input's emulated controller is provided by a driver/virtual device.
+
+### 5.3 Double virtualization
+
+If v-pad presents an Xbox 360 controller and Steam Input is enabled for Xbox
+controllers, Steam may create a *second* virtual Xbox 360 pad from it. Legacy
+games may see both devices, which can cause:
+
+- double input;
+- the wrong device taking XInput slot 0;
+- Cemu/PCSX2 listing both `v-pad Slot N` and `Steam Virtual Gamepad`;
+- Steam desktop keyboard/mouse emulation outside a game.
+
+This is not a defect that the daemon can fix by itself. It is a Steam
+configuration choice.
+
+### 5.4 Recommended Steam configurations
+
+| Use case | Setting | Outcome |
+| --- | --- | --- |
+| Cemu/PCSX2 outside Steam | Disable Steam Input for Xbox controllers, or disable per-game | Only the v-pad is visible |
+| Non-Steam game added to Steam | Per-game "Disable Steam Input" | v-pad passes through |
+| Steam legacy/XInput game | Per-game "Disable Steam Input" | v-pad is the Xbox 360 pad |
+| Steam Input API-only game | Per-game "Enable Steam Input" | Steam creates its virtual controller; the game reads actions |
+| User wants Steam remapping | Enable Steam Input and use the Gamepad desktop template | Two pads exist; select the v-pad in emulators |
+
+Additional recommendation: set Steam's Desktop Layout to the **Gamepad**
+template, or disable the desktop configuration, so Steam does not send
+keyboard/mouse input when no game is focused.
+
+### 5.5 Proton
+
+Proton/Wine uses SDL for XInput/DirectInput emulation. A standard Xbox 360
+virtual evdev pad should appear as an XInput device. Test both native and Proton
+games.
+
+### 5.6 Daemon responsibilities
+
+- Ignore Steam virtual pads (`28de:11ff`) when enumerating physical sources.
+- Ignore the daemon's own virtual pads to avoid feedback loops.
+- Provide a `vpad doctor` diagnostic that detects Steam virtual pads and prints
+  configuration guidance.
+- Do not edit Steam's undocumented configuration files automatically.
+
+## 6. SDL GUIDs and mapping
+
+SDL3's Linux GUID is built from:
+
+- bus type;
+- a CRC16 of the device name (when a product name is available);
+- vendor ID;
+- product ID;
+- version;
+- driver-specific trailing bytes.
+
+The Linux joystick driver calls approximately:
+
+```c
+SDL_CreateJoystickGUID(inpid.bustype, inpid.vendor, inpid.product,
+                       inpid.version, NULL, product_string, 0, 0);
+```
+
+Mapping lookup tries:
+
+1. exact GUID including name CRC and version;
+2. without name CRC;
+3. without version;
+4. without both.
+
+Therefore an Xbox 360 device with the standard `045e:028e` IDs and a custom name
+can still use the standard Xbox 360 mapping, while its GUID differs from other
+virtual pads because of the name CRC and/or version.
+
+### 6.1 Recommended virtual identity
+
+- `bus = BUS_USB`
+- `vendor = 0x045e`
+- `product = 0x028e`
+- `version = 0x0114 + slot_index`
+- `name = "v-pad Slot N"`
+- `phys = "vpad/slotN"`
+
+Do **not** offset the product ID unless a custom SDL mapping database is shipped;
+unknown product IDs may no longer be recognized as Xbox 360 gamepads. Version
+and name offsets preserve compatibility.
+
+### 6.2 udev classification
+
+SDL detects joysticks through udev. The device node should have
+`ID_INPUT_JOYSTICK=1`. Most `uinput` devices are classified automatically from
+their evdev capabilities, but some udev versions require a rule:
+
+```udev
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}!="1", \
+  ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
+```
+
+Reference:
+
+- <https://wiki.libsdl.org/SDL3/README-linux>
+- <https://discourse.libsdl.org/t/uinput-controller/27972>
+
+## 7. User-space vs kernel-space
+
+### 7.1 User-space with uinput
+
+`uinput` is a kernel module that lets a userspace process create input devices.
+The process creates `/dev/uinput`, declares capabilities, calls
+`UI_DEV_SETUP`/`UI_DEV_CREATE`, and writes `struct input_event` records.
+
+Advantages:
+
+- Reuses existing kernel drivers (`xpad`, `hid-sony`, `hid-nintendo`, etc.).
+- Per-device mapping and hotplug policy are easy in C.
+- No DKMS, kernel headers or Secure Boot signing.
+- Works on SteamOS/immutable distributions.
+- Crash isolation: a daemon bug does not crash the kernel.
+- Easy debugging with `evtest`, `jstest`, `sdl2-jstest`, `fftest`.
+- Supports force feedback through uinput's FF callbacks.
+- Can later add a `uhid` backend in the same architecture.
+
+Disadvantages:
+
+- Virtual devices disappear if the daemon dies.
+- `/dev/uinput` requires careful permission management; it can inject arbitrary
+  input.
+- `EVIOCGRAB` hides only the evdev interface. `hidraw`/hidapi may still see
+  physical controllers.
+- Plain uinput cannot expose motion sensors, touchpads or a true HID identity.
+- Force feedback requires a userspace upload/erase/play bridge.
+- Requires a service and udev rules.
+
+### 7.2 Kernel module
+
+A kernel module can register `input_dev` instances directly or implement an
+input handler that forwards physical events.
+
+Advantages:
+
+- Virtual devices exist from boot and persist across daemon restarts.
+- Lowest latency/jitter.
+- Native force-feedback core integration.
+- No `/dev/uinput` permission requirement.
+- Useful for kiosks/appliances/early boot.
+
+Disadvantages:
+
+- Still needs a policy/config component for slot assignment and mapping.
+- Heterogeneous controllers require reimplementing HID drivers or mapping raw
+  evdev codes in kernel space.
+- DKMS, kernel headers, Secure Boot signing and kernel-update breakage.
+- SteamOS/Steam Deck is hostile to out-of-tree modules.
+- Kernel API churn.
+- A bug can oops/panic the machine.
+- Difficult configuration, debugging and CI.
+- Likely GPL due to kernel symbols.
+- Largely duplicates uinput.
+- Does not automatically hide hidraw from userspace either.
+
+### 7.3 Decision
+
+Use a **userspace C daemon with uinput**. Do not implement a kernel module unless
+a hard requirement for persistence/latency/early boot appears later. If
+persistence becomes necessary, add a small kernel module that only owns
+persistent virtual devices and accepts events from the daemon; keep policy and
+mapping in userspace.
+
+### 7.4 uhid as a future option
+
+`/dev/uhid` lets userspace implement a HID transport driver. The kernel then
+creates hidraw and input devices from a report descriptor. This is the right path
+for:
+
+- true DS4/DualSense or Switch Pro identity;
+- motion sensors;
+- touchpads/lightbars;
+- applications that require hidraw.
+
+It is significantly more work than uinput and should be a later output backend.
+
+Reference:
+
+- <https://docs.kernel.org/hid/uhid.html>
+
+## 8. Physical controller identity
+
+**USB does not guarantee a unique per-device UUID.**
+
+A USB device has vendor ID, product ID and an optional serial-number string.
+Many controllers:
+
+- report no serial number;
+- share VID/PID with clones;
+- report a non-unique or fake serial.
+
+Useful Linux/udev identity sources:
+
+| Property | Meaning | Stability |
+| --- | --- | --- |
+| `uniq` | Bluetooth MAC address | Usually unique |
+| `ID_SERIAL_SHORT` | USB serial string | Good when present |
+| `ID_SERIAL` | Composite serial string | Good if not synthesized |
+| `ID_PATH` / `ID_PATH_TAG` | Physical port path | Stable only if not moved |
+| `DEVPATH` | sysfs path | Changes with topology |
+| `ID_VENDOR_ID`, `ID_MODEL_ID` | VID/PID | Model-level only |
+| `EVIOCGNAME` | Device name | Model-level only |
+
+Recommended composite identity order:
+
+1. Bluetooth MAC (`uniq`);
+2. USB serial (`ID_SERIAL_SHORT` / `ID_SERIAL`);
+3. physical path (`ID_PATH`);
+4. VID/PID + name;
+5. connection order for the current session.
+
+Identical controllers without serial numbers cannot be distinguished reliably
+across reconnects. Use the USB port path or connection order and document the
+limitation.
+
+## 9. Force feedback
+
+uinput supports force feedback through:
+
+- `UI_SET_FFBIT` and `ff_effects_max`;
+- `EV_UINPUT` events with `UI_FF_UPLOAD` / `UI_FF_ERASE`;
+- `UI_BEGIN_FF_UPLOAD` / `UI_END_FF_UPLOAD`;
+- `UI_BEGIN_FF_ERASE` / `UI_END_FF_ERASE`.
+
+The daemon must translate uploaded effects to the physical device with
+`EVIOCSFF`, forward play/stop `EV_FF` events, and degrade gracefully when the
+physical device lacks an effect type. Most games only need `FF_RUMBLE`.
+
+Reference:
+
+- <https://docs.kernel.org/input/uinput.html>
+- `include/uapi/linux/uinput.h`
+
+## 10. Permissions and packaging
+
+`/dev/uinput` is powerful: it can create arbitrary keyboards and inject input.
+Access must be restricted.
+
+Recommended:
+
+- a dedicated `vpad` group, or `TAG+="uaccess"` for the active user;
+- udev rules for `/dev/uinput` and joystick-class input devices;
+- a systemd user service with `Restart=always`;
+- no world-writable `/dev/uinput`.
+
+A system service can use `/etc/vpad/vpad.ini`; a user service should default to
+`~/.config/vpad/vpad.ini`.
+
+SteamOS/Steam Deck favors the user-service model because the root filesystem is
+immutable/verified and out-of-tree kernel modules are fragile.
+
+## 11. Key risks
+
+1. Steam Input creates a second virtual pad for legacy games.
+2. `EVIOCGRAB` does not block hidraw/hidapi access to physical controllers.
+3. Physical controllers may lack a stable unique identity.
+4. Identical virtual GUIDs make Cemu rely on enumeration order.
+5. SDL may fail to map a virtual device if its identity is unusual.
+6. Daemon restarts remove/recreate virtual pads.
+7. `/dev/uinput` permissions and security.
+8. SteamOS/Flatpak device access.
+9. Force-feedback bridging complexity.
+10. Motion/touchpad/DS4 features require uhid or DSU later.
+
+Each risk and its mitigation is tracked in `ARCHITECTURE.md` and `PLANS.md`.
+
+## 12. References
+
+- Cemu input source:
+  <https://github.com/cemu-project/Cemu/tree/main/src/input>
+- Cemu controller guide:
+  <https://cemu.cfw.guide/controller-configuration>
+- PCSX2 input source:
+  <https://github.com/PCSX2/pcsx2/blob/master/pcsx2/Input/SDLInputSource.cpp>
+- PCSX2 controller docs:
+  <https://pcsx2.net/docs/configuration/controllers>
+- Steam Input:
+  <https://wiki.archlinux.org/title/Steam#Steam_Input>
+- Steam Input gamepad emulation:
+  <https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices>
+- Linux uinput:
+  <https://docs.kernel.org/input/uinput.html>
+- Linux uhid:
+  <https://docs.kernel.org/hid/uhid.html>
+- SDL Linux notes:
+  <https://wiki.libsdl.org/SDL3/README-linux>
+- SDL uinput detection discussion:
+  <https://discourse.libsdl.org/t/uinput-controller/27972>
+- SDL controller database:
+  <https://github.com/mdqinc/SDL_GameControllerDB>

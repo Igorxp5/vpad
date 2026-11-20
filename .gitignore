@@ -1,0 +1,38 @@
+# Build outputs
+build/
+out/
+*.o
+*.a
+*.so
+*.so.*
+*.d
+vpad
+!packaging/vpad*
+
+# Test and coverage artifacts
+tests/*.test
+*.gcda
+*.gcno
+*.gcov
+coverage/
+*.log
+
+# Editor and OS noise
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+.cache/
+.DS_Store
+
+# Local configuration and secrets
+*.local
+*.env
+vpad.ini
+
+# Compiler and debug artifacts
+core
+core.*
+vgcore.*
+perf.data*
