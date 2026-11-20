@@ -5,8 +5,8 @@
 #   VERSION defaults to the first line of the repo's VERSION file.
 #
 # Builds the source tarball via build-dist.sh and runs rpmbuild against
-# packaging/vpad.spec, copying the results into out/ (override the
-# directory with VPAD_OUT_DIR). The package installs under /usr with the
+# packaging/vpad.spec, copying the results into build/dist/ (override
+# the directory with VPAD_OUT_DIR). The package installs under /usr with the
 # same layout fixes as the .deb (unit ExecStart -> /usr/bin/vpad,
 # example config under /etc).
 #
@@ -32,7 +32,7 @@ printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.]+)?$' ||
 command -v rpmbuild >/dev/null 2>&1 ||
     die "rpmbuild is not available (install rpm-build)" 3
 
-OUT_DIR=${VPAD_OUT_DIR:-$ROOT/out}
+OUT_DIR=${VPAD_OUT_DIR:-$ROOT/build/dist}
 mkdir -p "$OUT_DIR"
 
 tarball=$(sh "$ROOT/packaging/build-dist.sh" "$version" | tail -n 1)

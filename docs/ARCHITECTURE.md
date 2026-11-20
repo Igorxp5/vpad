@@ -1104,12 +1104,12 @@ Makefile reads it (`VERSION ?=`, overridable via command line or
 environment) and injects `-DVPAD_VERSION="…"` into every translation
 unit, so `vpad --version` and the package metadata always agree.
 
-Packaging scripts (all POSIX `sh`, artifacts land in `out/`, directory
+Packaging scripts (all POSIX `sh`, artifacts land in `build/dist/`, directory
 overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
 `3` missing tooling):
 
 - `packaging/build-dist.sh VERSION` — source tarball
-  `out/vpad-<VERSION>.tar.gz` (top dir `vpad-<VERSION>/`, only tracked
+  `build/dist/vpad-<VERSION>.tar.gz` (top dir `vpad-<VERSION>/`, only tracked
   sources).
 - `packaging/build-deb.sh VERSION` — `make install DESTDIR=…
   PREFIX=/usr` into a staging tree, then `dpkg-deb --build` (fallback:

@@ -7,9 +7,9 @@
 #   make            build the vpad daemon
 #   make test       build and run the full test suite (alias: check)
 #   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
-#   make package    build .deb and .rpm packages into out/ (needs dpkg-deb
-#                   and/or rpmbuild; see packaging/build-*.sh)
-#   make dist       build a source tarball into out/
+#   make package    build .deb and .rpm packages into $(BUILD)/dist (needs
+#                   dpkg-deb and/or rpmbuild; see packaging/build-*.sh)
+#   make dist       build a source tarball into $(BUILD)/dist
 #   make clean      remove build outputs
 #   make install    install binary, example config, udev rules, systemd
 #                   user service and sysusers file (PREFIX, DESTDIR)
@@ -209,14 +209,14 @@ uninstall:
 
 # Distribution packages. The scripts do their own staged builds (in
 # dedicated build directories under $(BUILD)/) and write artifacts to
-# out/. Each needs its tooling (dpkg-deb or binutils ar; rpmbuild) and
-# fails with a clear message when it is missing.
+# $(BUILD)/dist. Each needs its tooling (dpkg-deb or binutils ar;
+# rpmbuild) and fails with a clear message when it is missing.
 package:
-	sh packaging/build-deb.sh $(VERSION)
-	sh packaging/build-rpm.sh $(VERSION)
+	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-deb.sh $(VERSION)
+	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-rpm.sh $(VERSION)
 
 dist:
-	sh packaging/build-dist.sh $(VERSION)
+	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-dist.sh $(VERSION)
 
 clean:
 	rm -rf $(BUILD)

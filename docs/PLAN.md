@@ -433,7 +433,7 @@ DSU/`uhid` protocol encoders.
   `packaging/build-rpm.sh` + `packaging/vpad.spec` (MIT default,
   `-`→`~` version sanitizing, `VPAD_RPM_NODEPS` escape hatch); both
   install under `/usr`, merge `/usr/etc` into `/etc` and rewrite the
-  unit `ExecStart` to `/usr/bin/vpad`. Artifacts go to `out/`.
+  unit `ExecStart` to `/usr/bin/vpad`. Artifacts go to `build/dist/`.
   Makefile targets `package` and `dist`. `.github/workflows/release.yml`:
   manual `workflow_dispatch` with a `version` input → validate format,
   refuse an existing tag, run `make test WERROR=1`, build deb (ubuntu

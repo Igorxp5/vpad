@@ -1,6 +1,5 @@
 # Build outputs
 build/
-out/
 *.o
 *.a
 *.so

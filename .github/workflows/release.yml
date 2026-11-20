@@ -81,7 +81,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: deb
-          path: out/*.deb
+          path: build/dist/*.deb
 
   package-rpm:
     needs: [validate, test]
@@ -100,8 +100,8 @@ jobs:
         with:
           name: rpm
           path: |
-            out/*.rpm
-            out/*.tar.gz
+            build/dist/*.rpm
+            build/dist/*.tar.gz
 
   release:
     needs: [validate, test, package-deb, package-rpm]

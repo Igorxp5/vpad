@@ -65,8 +65,8 @@ systemctl --user enable --now vpad.service
 ## Packaging and releases
 
 ```sh
-make package   # build .deb and .rpm into out/ (needs dpkg-deb and rpmbuild)
-make dist      # build the source tarball into out/
+make package   # build .deb and .rpm into build/dist/ (needs dpkg-deb and rpmbuild)
+make dist      # build the source tarball into build/dist/
 ```
 
 The scripts `packaging/build-deb.sh`, `packaging/build-rpm.sh` and

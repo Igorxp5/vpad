@@ -5,8 +5,8 @@
 #   VERSION defaults to the first line of the repo's VERSION file.
 #
 # Stages a distro-style install (PREFIX=/usr) through `make install` and
-# assembles out/vpad_<VERSION>_<arch>.deb (override the directory with
-# VPAD_OUT_DIR). Uses dpkg-deb when available and falls back to plain
+# assembles build/dist/vpad_<VERSION>_<arch>.deb (override the directory
+# with VPAD_OUT_DIR). Uses dpkg-deb when available and falls back to plain
 # tar+ar otherwise. Packages always install under /usr: the shipped
 # systemd user unit's ExecStart is rewritten to /usr/bin/vpad and the
 # example config is moved from $(PREFIX)/etc to /etc.
@@ -52,7 +52,7 @@ else
     esac
 fi
 
-OUT_DIR=${VPAD_OUT_DIR:-$ROOT/out}
+OUT_DIR=${VPAD_OUT_DIR:-$ROOT/build/dist}
 deb="$OUT_DIR/vpad_${version}_${arch}.deb"
 mkdir -p "$OUT_DIR"
 

@@ -681,7 +681,7 @@ fi
 
 # --- packaging scripts ----------------------------------------------------------
 # Success paths build real packages with a scratch version into a temp
-# out/ dir; they skip when the packaging tooling is absent. Error paths
+# output dir; they skip when the packaging tooling is absent. Error paths
 # (invalid version) run without any tooling because validation happens
 # first in every script.
 if [ -n "$REPO_DIR" ]; then

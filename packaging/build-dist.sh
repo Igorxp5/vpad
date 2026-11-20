@@ -4,7 +4,7 @@
 # Usage: sh packaging/build-dist.sh [VERSION]
 #   VERSION defaults to the first line of the repo's VERSION file.
 #
-# Writes out/vpad-<VERSION>.tar.gz (override the directory with
+# Writes build/dist/vpad-<VERSION>.tar.gz (override the directory with
 # VPAD_OUT_DIR) and prints the tarball path on the last stdout line so
 # other scripts can capture it.
 #
@@ -29,7 +29,7 @@ printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.]+)?$' ||
 
 command -v tar >/dev/null 2>&1 || die "tar is not available" 3
 
-OUT_DIR=${VPAD_OUT_DIR:-$ROOT/out}
+OUT_DIR=${VPAD_OUT_DIR:-$ROOT/build/dist}
 tarball="$OUT_DIR/vpad-$version.tar.gz"
 mkdir -p "$OUT_DIR"
 
