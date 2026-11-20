@@ -5,7 +5,7 @@ through `uinput`, so games and emulators (Cemu, PCSX2, Steam) always see a
 controller in a predictable slot, independent of which physical controller
 is connected.
 
-Status: **milestone M4**. The daemon creates persistent virtual Xbox 360
+Status: the daemon creates persistent virtual Xbox 360
 pads through `uinput` (slot-ordered, neutral startup baseline, clean
 SIGINT/SIGTERM shutdown), binds physical controllers to slots with
 hotplug and per-device mapping profiles, bridges force feedback (rumble)

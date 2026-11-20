@@ -1,4 +1,4 @@
-/* source_evdev.c - evdev physical source backend (M2).
+/* source_evdev.c - evdev physical source backend.
  *
  * Implements docs/ARCHITECTURE.md §8: open O_RDWR | O_NONBLOCK,
  * EVIOCSCLOCKID(CLOCK_MONOTONIC), EVIOCGRAB with the configured
@@ -418,7 +418,7 @@ static void evdev_close(struct source *src)
     se->grabbed = false;
 }
 
-/* --- force feedback (M4, docs/ARCHITECTURE.md §5.5) -------------------------- */
+/* --- force feedback (docs/ARCHITECTURE.md §5.5) ------------------------------ */
 
 static int evdev_ff_upload(struct source *src, const struct ff_effect *effect,
                            int16_t *out_id)

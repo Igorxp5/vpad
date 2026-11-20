@@ -1,5 +1,5 @@
 /* identity.h - composite physical device identity. Public interface only.
- * Implemented in M3: scheme parsing, identity matching and canonical key
+ * Implemented: scheme parsing, identity matching and canonical key
  * building (docs/ARCHITECTURE.md §4.4). */
 #ifndef VPAD_IDENTITY_H
 #define VPAD_IDENTITY_H

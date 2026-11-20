@@ -1,4 +1,4 @@
-/* identity.c - composite physical device identity (M3).
+/* identity.c - composite physical device identity.
  *
  * Implements the identity grammar of docs/ARCHITECTURE.md §4.4:
  * "scheme:pattern" keys with schemes uniq, serial, path, vidpid and name,

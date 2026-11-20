@@ -278,7 +278,7 @@ Reference:
 - <https://wiki.libsdl.org/SDL3/README-linux>
 - <https://discourse.libsdl.org/t/uinput-controller/27972>
 
-### 6.3 uinput creation facts (M1)
+### 6.3 uinput creation facts
 
 Used by `src/sink_uinput.c`. Sources: `include/uapi/linux/uinput.h`, the
 kernel uinput documentation and the host checks noted below.
@@ -287,8 +287,8 @@ kernel uinput documentation and the host checks noted below.
   injection. The fd must be opened `O_RDWR` to *also* read the
   `EV_UINPUT` control events back: the uinput fops provide `.read` on
   the same fd, but the VFS rejects `read()` on an `O_WRONLY` fd
-  (`EBADF`). Corrected in M4: the earlier claim here (kernel-docs
-  example and `fftest` use `O_WRONLY`) is true only because those tools
+  (`EBADF`). This corrects the earlier claim here (kernel-docs
+  example and `fftest` use `O_WRONLY`): that is true only because those tools
   never read the fd.
 - Host check (2026-11-20, Fedora): the node is `crw------- root root`,
   unprivileged open fails with `EACCES`; vpad must then log a fatal,
@@ -315,7 +315,7 @@ kernel uinput documentation and the host checks noted below.
   uinput fd yields exactly one sync frame on evdev consumers (standard
   uinput usage per the kernel docs example).
 
-### 6.4 evdev source handling facts (M2)
+### 6.4 evdev source handling facts
 
 Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
 `include/uapi/linux/input.h`, the kernel `Documentation/input/input.rst`
@@ -372,7 +372,7 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
 - Steam's virtual gamepad identity (`28de:11ff`) is from §5.2; own pads
   are recognized by the `vpad Slot ` name prefix from §6.2.
 
-### 6.5 Identity and symbolic code name facts (M3)
+### 6.5 Identity and symbolic code name facts
 
 Used by `src/identity.c`, `src/config.c` and `src/mapping.c`.
 
@@ -408,7 +408,7 @@ Used by `src/identity.c`, `src/config.c` and `src/mapping.c`.
   a device with no uniq, no phys and `0000:0000` VID/PID has no
   canonical key at all (`identity_build_canonical` → `-ENODATA`).
 
-### 6.6 AF_UNIX query-socket facts (M3)
+### 6.6 AF_UNIX query-socket facts
 
 Used by `src/ipc.c` (docs/ARCHITECTURE.md §4.6). Host checks on this
 machine (kernel 7.3.3, tmpfs under `/tmp`), 2026-11-20:
@@ -552,7 +552,7 @@ limitation.
 
 ## 9. Force feedback
 
-Pinned in M4 from upstream sources (torvalds/linux master:
+Pinned from upstream sources (torvalds/linux master:
 `drivers/input/misc/uinput.c`, `drivers/input/ff-core.c`,
 `include/uapi/linux/uinput.h`, `include/uapi/linux/input.h`) and the
 SDL3 3.2 API. Implementation: ARCHITECTURE §5.5.
@@ -625,9 +625,9 @@ SDL3 (3.2 API):
   `FF_RUMBLE` through evdev `EVIOCSFF`, so SDL rumble on a vpad goes
   through the daemon's FF bridge.
 
-M4 status: implemented (`src/ff.c`, `src/sink_uinput.c`,
-`src/source_evdev.c`). The M1 hazard (unanswered uploads blocking apps
-for up to 30 s) is closed: every slot's uinput fd is polled in the
+Status: implemented (`src/ff.c`, `src/sink_uinput.c`,
+`src/source_evdev.c`). The hazard of unanswered uploads blocking apps
+for up to 30 s is closed: every slot's uinput fd is polled in the
 daemon's epoll loop and each request is answered immediately. The
 deterministic suite covers translation/bridge behavior with fake
 sources; `tests/test_ff.c` adds a gated real-uinput upload/erase round

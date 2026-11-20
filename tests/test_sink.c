@@ -1,4 +1,4 @@
-/* test_sink.c - sink module (M1): dispatcher contract, uinput creation
+/* test_sink.c - sink module: dispatcher contract, uinput creation
  * error paths (deterministic), and a full create/verify/emit/destroy
  * integration test that skips (exit 77) when /dev/uinput is not usable. */
 #include "sink.h"
@@ -128,7 +128,7 @@ static int find_evdev_by_name(const char *want, char *out_path,
 
 static int test_sink_uinput_integration(void)
 {
-    /* M4: the backend opens the node read-write (FF control events are
+    /* The backend opens the node read-write (FF control events are
      * read back), so the availability probe must use the same mode. */
     int probe_fd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
     if (probe_fd < 0) {

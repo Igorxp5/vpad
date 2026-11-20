@@ -1,4 +1,4 @@
-/* test_mapping.c - mapping module (M2 + M3): built-in default and generic
+/* test_mapping.c - mapping module: built-in default and generic
  * profiles, symbolic code lookup, config-loaded profile tables, per-axis
  * and per-trigger scaling, hat polarity composition, digital triggers and
  * profile auto-selection. Deterministic: config profiles are hand-built
@@ -297,7 +297,7 @@ static int test_mapping_multi_code_and_none(void)
     /* start on BTN_START or BTN_SELECT (union layouts) */
     add_src(pc, VCTRL_START, EV_KEY, BTN_START, 0);
     add_src(pc, VCTRL_START, EV_KEY, BTN_SELECT, 0);
-    /* lt from the analog axis OR a digital button (M3 digital trigger) */
+    /* lt from the analog axis OR a digital button (digital trigger) */
     add_src(pc, VCTRL_LT, EV_ABS, ABS_Z, 0);
     add_src(pc, VCTRL_LT_BUTTON, EV_KEY, BTN_TL2, 0);
     cfg.n_profiles = 1u;
@@ -322,7 +322,7 @@ static int test_mapping_multi_code_and_none(void)
     return 0;
 }
 
-/* --- profile selection (M3 auto matching) ------------------------------------------ */
+/* --- profile selection (auto matching) --------------------------------------------- */
 
 static int test_mapping_select_auto(void)
 {

@@ -1,5 +1,5 @@
 /* hotplug.h - physical device hotplug notifications. Public interface only.
- * Implemented in M2: udev monitor when built with libudev, otherwise an
+ * Implemented: udev monitor when built with libudev, otherwise an
  * inotify watch of the /dev/input directory (docs/ARCHITECTURE.md §8.5). */
 #ifndef VPAD_HOTPLUG_H
 #define VPAD_HOTPLUG_H

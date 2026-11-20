@@ -1,5 +1,5 @@
 /* source_evdev.h - evdev physical source backend. Public interface only.
- * Implemented in M2 (open/probe/grab/read/resync, docs/ARCHITECTURE.md §8). */
+ * Implemented (open/probe/grab/read/resync, docs/ARCHITECTURE.md §8). */
 #ifndef VPAD_SOURCE_EVDEV_H
 #define VPAD_SOURCE_EVDEV_H
 
@@ -34,10 +34,10 @@ struct evdev_probe {
     uint16_t version;
     bool has_ev_key;
     bool has_ev_abs;
-    bool has_ev_ff;                    /* EV_FF advertised (M4) */
+    bool has_ev_ff;                    /* EV_FF advertised */
     unsigned char key_bits[KEY_MAX / 8u + 1u];
     unsigned char abs_bits[ABS_MAX / 8u + 1u];
-    unsigned char ff_bits[FF_CNT];     /* FF_* capability bits (M4) */
+    unsigned char ff_bits[FF_CNT];     /* FF_* capability bits */
 };
 
 struct source_evdev {
@@ -46,7 +46,7 @@ struct source_evdev {
     bool grabbed;                      /* EVIOCGRAB currently held */
     bool dropped;                      /* SYN_DROPPED seen, resync pending */
     enum vpad_grab_failure grab_policy;
-    const struct mapping_profile *profile; /* active mapping (M2: default) */
+    const struct mapping_profile *profile; /* active mapping */
     struct input_id id;                /* identity from EVIOCGID */
     char uniq[64];                     /* EVIOCGUNIQ, empty when absent */
     struct input_event batch[VPAD_EVDEV_BATCH_EVENTS]; /* hot-path buffer */
@@ -60,7 +60,7 @@ int source_evdev_init(struct source_evdev *src, const char *devnode);
 void source_evdev_set_grab_policy(struct source_evdev *src,
                                   enum vpad_grab_failure policy);
 
-/* Replaces the active mapping profile (M3: chosen per source by
+/* Replaces the active mapping profile (chosen per source by
  * mapping_select_profile()). NULL keeps the current profile. The profile
  * object must outlive the source (static built-in or daemon-owned
  * scratch slot). */
@@ -91,7 +91,7 @@ bool source_evdev_is_steam_pad(const struct evdev_probe *probe);
 bool source_evdev_is_candidate(const struct evdev_probe *probe);
 
 /* Converts the probe's FF capability bits into the generic capability
- * view used by the FF bridge (M4, docs/ARCHITECTURE.md §5.5). Pure. */
+ * view used by the FF bridge (docs/ARCHITECTURE.md §5.5). Pure. */
 void source_evdev_caps_from_probe(const struct evdev_probe *probe,
                                   struct source_ff_caps *out);
 

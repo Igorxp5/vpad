@@ -1,4 +1,4 @@
-/* test_ff.c - force feedback bridge (M4).
+/* test_ff.c - force feedback bridge.
  *
  * Deterministic unit tests use a fake source with recording FF ops: no
  * devices, no heap, no timing. The round-trip integration test drives a
@@ -472,7 +472,7 @@ static int ff_find_node_fd(const char *want, char *out_path, size_t out_size)
 
 /* Child: uploads rumble and constant effects on the pad's evdev node,
  * then erases both. The kernel blocks each ioctl until the parent (the
- * pad owner) services the request - the exact M1 FF hazard closed in M4.
+ * pad owner) services the request - the FF hazard this bridge closes.
  * Exit 0 only if every ioctl returned successfully. */
 static int fftest_child_exec(const char *path)
 {

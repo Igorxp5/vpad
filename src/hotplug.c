@@ -1,4 +1,4 @@
-/* hotplug.c - hotplug notifications (M2).
+/* hotplug.c - hotplug notifications.
  *
  * udev monitor (when built with libudev, -DVPAD_HAVE_UDEV) filtered to
  * the input subsystem; inotify on the /dev/input device directory as the

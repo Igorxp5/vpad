@@ -1,4 +1,4 @@
-/* test_slot.c - slot manager (M1): pad creation in slot order, identity
+/* test_slot.c - slot manager: pad creation in slot order, identity
  * composition, neutral emission and rollback on partial creation failure.
  * Uses a deterministic fake sink backend (no syscalls). The real-uinput
  * variant skips (exit 77) when /dev/uinput is not usable. */
@@ -200,7 +200,7 @@ static int test_slot_rejects_bad_arguments(void)
     return 0;
 }
 
-/* --- M2 binding: first-free, bind, unbind (neutral emit) --------------------- */
+/* --- binding: first-free, bind, unbind (neutral emit) ----------------------- */
 
 static int test_slot_first_free_and_bind(void)
 {
@@ -287,7 +287,7 @@ static int test_slot_emit_state(void)
     return 0;
 }
 
-/* --- M4 FF bridge lifecycle through bind/unbind --------------------------------- */
+/* --- FF bridge lifecycle through bind/unbind ------------------------------------ */
 
 static unsigned slot_ff_erase_calls;
 static int16_t slot_ff_last_erased;

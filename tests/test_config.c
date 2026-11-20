@@ -190,7 +190,7 @@ static int test_parse_valid(void)
     EXPECT_EQ_INT(cfg.device[0].id.scheme, VPAD_ID_SCHEME_UNIQ);
     EXPECT_EQ_INT(cfg.device[0].slot, 2u);
     EXPECT(strcmp(cfg.device[0].profile, "xbox360") == 0);
-    EXPECT_EQ_INT(cfg.warnings, 1u);   /* device slot= warns: M5-only key */
+    EXPECT_EQ_INT(cfg.warnings, 1u);   /* device slot= warns: reserved key */
 
     log_set_level(VPAD_LOG_INFO);
     return 0;
@@ -282,7 +282,7 @@ static int test_invalid_values(void)
     return 0;
 }
 
-/* --- grab_failed policy key (M2) --------------------------------------------- */
+/* --- grab_failed policy key -------------------------------------------------- */
 
 static int test_grab_failed(void)
 {
@@ -332,7 +332,7 @@ static int test_grab_failed(void)
     return 0;
 }
 
-/* --- query socket key (M3, docs/ARCHITECTURE.md §4.6) ----------------------- */
+/* --- query socket key (docs/ARCHITECTURE.md §4.6) --------------------------- */
 
 static int test_socket_key(void)
 {
@@ -493,7 +493,7 @@ static int test_explicit_missing_file(void)
     return 0;
 }
 
-/* --- profile body validation (M3, docs/ARCHITECTURE.md §4.5) ---------------- */
+/* --- profile body validation (docs/ARCHITECTURE.md §4.5) -------------------- */
 
 static int test_profile_body_valid(void)
 {
@@ -689,7 +689,7 @@ static int test_profile_shadow_builtin(void)
     return 0;
 }
 
-/* --- device sections and matching (M3) ---------------------------------------- */
+/* --- device sections and matching --------------------------------------------- */
 
 static int test_device_bad_key(void)
 {

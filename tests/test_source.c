@@ -1,4 +1,4 @@
-/* test_source.c - source module (M2): dispatcher contract, evdev backend
+/* test_source.c - source module: dispatcher contract, evdev backend
  * preparation, candidate classification, and deterministic fake-fd (pipe)
  * tests for batch decoding, SYN_DROPPED resync, truncated records and
  * disappearing sources. No physical devices required. */
@@ -363,7 +363,7 @@ static int test_source_evdev_grab_policy(void)
     return 0;
 }
 
-/* --- custom profile wiring (M3) ------------------------------------------------
+/* --- custom profile wiring -----------------------------------------------------
  * source_evdev_set_profile() replaces the mapping used by the read path;
  * a hand-built profile with a DS4-like code set proves the wiring through
  * the deterministic pipe fd. */

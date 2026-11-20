@@ -8,8 +8,8 @@
  *   list [--json]
  *   info (--name NAME | --index N) [--json]
  *   watch [--name NAME] [--json] [--duration SECONDS]
- *         [--expect-changes N]                 (M2)
- *   rumble (--name NAME | --index N) ...       (M4)
+ *         [--expect-changes N]
+ *   rumble (--name NAME | --index N) ...
  *   assert [--count N] [--name NAME] [--guid GUID] [--vid HEX] [--pid HEX]
  *          [--version HEX] [--xbox-mapping] [--unique] [--timeout SEC]
  *          [--json]
@@ -531,7 +531,7 @@ static int cmd_watch(const char *name, uint32_t duration_s,
     return EXIT_PASS;
 }
 
-/* --- rumble: upload + play a rumble effect through SDL (M4) -------------------
+/* --- rumble: upload + play a rumble effect through SDL ------------------------
  * Exercises the daemon's FF bridge end to end: SDL uploads a FF_RUMBLE
  * effect to the virtual pad's evdev node, the daemon answers the
  * UI_FF_UPLOAD and translates it for the bound source (or accepts and

@@ -1,5 +1,5 @@
 /* source.h - abstract physical input source. Public interface only.
- * Implemented in M2; the evdev backend lives in source_evdev.h. */
+ * Implemented; the evdev backend lives in source_evdev.h. */
 #ifndef VPAD_SOURCE_H
 #define VPAD_SOURCE_H
 
@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <linux/input.h>                   /* struct ff_effect (M4 FF bridge) */
+#include <linux/input.h>                   /* struct ff_effect (FF bridge) */
 
 /* Bit positions inside gamepad_state.buttons. The sink backend maps each
  * bit to its fixed evdev code (docs/ARCHITECTURE.md §5.2). */
@@ -36,7 +36,7 @@ struct gamepad_state {
     /* Future: accel/gyro, touchpad, battery. */
 };
 
-/* Physical force feedback capabilities (M4), read from EVIOCGBIT(EV_FF)
+/* Physical force feedback capabilities, read from EVIOCGBIT(EV_FF)
  * during the evdev probe. They drive the FF fallback translation in ff.c
  * (docs/ARCHITECTURE.md §5.5). */
 struct source_ff_caps {
@@ -55,7 +55,7 @@ struct source_ops {
      * errno (-EAGAIN when nothing was available, -ENODEV when the source
      * disappeared). */
     int (*read)(struct source *src, struct gamepad_state *out);
-    /* Force feedback (M4, docs/ARCHITECTURE.md §5.5). ff_upload stores a
+    /* Force feedback (docs/ARCHITECTURE.md §5.5). ff_upload stores a
      * copy of effect (effect->id is ignored; the backend assigns one) on
      * the physical device and returns the assigned id through out_id;
      * ff_erase and ff_play act on that id. Any of the three may be NULL
@@ -76,9 +76,9 @@ struct source {
     void *impl;                        /* backend-private data */
 };
 
-/* Dispatchers on src->ops (M2). Return 0 or negative errno; read() returns
+/* Dispatchers on src->ops. Return 0 or negative errno; read() returns
  * the number of completed batches (>= 0) or negative errno. The FF
- * dispatchers (M4) return -ENOTSUP when the backend lacks the operation. */
+ * dispatchers return -ENOTSUP when the backend lacks the operation. */
 int source_open(struct source *src, const char *path);
 int source_read(struct source *src, struct gamepad_state *out);
 int source_ff_upload(struct source *src, const struct ff_effect *effect,

@@ -1,4 +1,4 @@
-/* slot.c - slot manager (M1: pad creation/shutdown; M2: binding). */
+/* slot.c - slot manager (pad creation/shutdown and binding). */
 #include "slot.h"
 #include "sink_uinput.h"
 #include "log.h"
@@ -158,7 +158,7 @@ int slot_bind(struct slot_manager *sm, uint32_t index, struct source *src)
         return -EBUSY;
     }
     slot->bound = src;
-    ff_bridge_attach(&slot->ff, src);    /* fresh FF table per binding (M4) */
+    ff_bridge_attach(&slot->ff, src);    /* fresh FF table per binding */
     log_info("slot %u bound to source '%s' (%s)", index, src->name, src->path);
     return 0;
 }
@@ -179,7 +179,7 @@ int slot_unbind(struct slot_manager *sm, uint32_t index)
     slot->bound = NULL;
 
     /* Disconnect: every vpad-owned effect on this source is erased before
-     * the binding is dropped (M4, docs/ARCHITECTURE.md §5.5). The caller
+     * the binding is dropped (docs/ARCHITECTURE.md §5.5). The caller
      * must still hold the source open (close_source unbinds first). */
     ff_bridge_detach(&slot->ff);
 

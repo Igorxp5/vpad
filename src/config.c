@@ -7,7 +7,7 @@
  *   - Entries: key = value (first '=' splits). Empty values are invalid.
  *   - Unknown keys and unknown sections warn (counted in cfg->warnings),
  *     they are not fatal. Invalid values are fatal with file/line context.
- *   - [profile:...] bodies are fully validated since M3 (§4.5): control
+ *   - [profile:...] bodies are fully validated (§4.5): control
  *     keys, symbolic evdev names, comma lists, hat polarity, match tokens
  *     and per-axis/per-trigger options.
  */
@@ -418,7 +418,7 @@ static int parse_bind(struct parser *p, const char *value, uint32_t line,
     }
     if (*out != VPAD_BIND_FIRST_FREE) {
         warn_at(p, line,
-                "bind policy '%s' is not implemented yet (planned for M5); "
+                "bind policy '%s' is not implemented yet; "
                 "it will fall back to first-free at runtime",
                 value);
     }
@@ -487,7 +487,7 @@ static const char *list_next(struct list_cursor *c, char *out, size_t out_size)
     return out;
 }
 
-/* --- profile body parsing (M3, docs/ARCHITECTURE.md §4.3/§4.5) ------------- */
+/* --- profile body parsing (docs/ARCHITECTURE.md §4.3/§4.5) ----------------- */
 
 static void profile_config_defaults(struct vpad_profile_config *pc)
 {
@@ -1101,7 +1101,7 @@ static int handle_device_key(struct parser *p, const char *key,
         dev->slot_line = line;
         warn_at(p, line,
                 "device 'slot = %u' is only used by the sticky/fixed bind "
-                "policies (planned for M5); first-free ignores it", slot);
+                "policies (not implemented yet); first-free ignores it", slot);
         return 0;
     }
     if (strcmp(key, "profile") == 0) {
@@ -1256,7 +1256,7 @@ static int validate_all(struct parser *p)
     return 0;
 }
 
-/* --- device matching (M3, docs/ARCHITECTURE.md §4.4) ------------------------ */
+/* --- device matching (docs/ARCHITECTURE.md §4.4) ---------------------------- */
 
 static int scheme_rank(enum vpad_id_scheme scheme)
 {

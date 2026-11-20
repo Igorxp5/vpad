@@ -1,4 +1,4 @@
-/* test_identity.c - identity module (M3): key grammar parsing, glob
+/* test_identity.c - identity module: key grammar parsing, glob
  * matching, per-scheme matching against a live device, and canonical key
  * precedence. Pure and deterministic. */
 #include "identity.h"

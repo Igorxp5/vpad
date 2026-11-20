@@ -1,4 +1,4 @@
-/* ff.h - force feedback bridge (M4, docs/ARCHITECTURE.md §5.5).
+/* ff.h - force feedback bridge (docs/ARCHITECTURE.md §5.5).
  *
  * The bridge owns the per-slot effect table that maps the virtual pad's
  * kernel-reserved effect ids to the physical source's effect ids, and

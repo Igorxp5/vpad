@@ -1,4 +1,4 @@
-/* source.c - source dispatchers (M2). */
+/* source.c - source dispatchers. */
 #include "source.h"
 
 #include <errno.h>

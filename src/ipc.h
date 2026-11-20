@@ -1,4 +1,4 @@
-/* ipc.h - daemon query socket and the live-status protocol (M3).
+/* ipc.h - daemon query socket and the live-status protocol.
  * Line-oriented text protocol over an AF_UNIX SOCK_STREAM listener; the
  * versioned specification is pinned in docs/ARCHITECTURE.md §4.6.
  * Public interface only. */

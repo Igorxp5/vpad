@@ -1,4 +1,4 @@
-/* test_hotplug.c - hotplug module (M2): inotify backend over a temp dir,
+/* test_hotplug.c - hotplug module: inotify backend over a temp dir,
  * event decoding and filtering, queue behavior and shutdown. Deterministic:
  * the inotify backend is forced explicitly, so the test does not depend on
  * udev or on the host's /dev/input contents. */

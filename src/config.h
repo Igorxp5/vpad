@@ -19,7 +19,7 @@
 #define VPAD_ERROR_MSG_MAX 256u
 
 /* AF_UNIX sun_path holds at most 108 bytes including the NUL, so a
- * socket path may carry at most 107 characters (M3 query socket,
+ * socket path may carry at most 107 characters (query socket,
  * docs/ARCHITECTURE.md §4.6). */
 #define VPAD_SOCKET_PATH_MAX 107
 
@@ -35,7 +35,7 @@
 #define VPAD_PROFILE_BUILTIN_GENERIC "generic"
 
 /* Binding policy named by `bind =` / `auto_bind =`. Only first-free is
- * implemented (M2+); sticky/fixed are accepted and warn. */
+ * implemented; sticky/fixed are accepted and warn. */
 enum vpad_bind_policy {
     VPAD_BIND_FIRST_FREE = 0,
     VPAD_BIND_STICKY,
@@ -49,7 +49,7 @@ struct vpad_slot_config {
     bool defined;                      /* has an explicit [slotN] section */
 };
 
-/* Behavior when EVIOCGRAB fails on a physical source (M2, pinned in
+/* Behavior when EVIOCGRAB fails on a physical source (pinned in
  * docs/ARCHITECTURE.md §8.2). Config key: [general] grab_failed.
  *   skip     - warn and ignore the device (default)
  *   continue - warn and read the device without exclusive access */
@@ -58,7 +58,7 @@ enum vpad_grab_failure {
     VPAD_GRAB_FAILED_CONTINUE,
 };
 
-/* Virtual controls addressable in [profile:...] sections (M3). The lower
+/* Virtual controls addressable in [profile:...] sections. The lower
  * case key spellings are a,b,x,y,lb,rb,back,start,guide,ls,rs,
  * dpad_up,dpad_down,dpad_left,dpad_right,left_x,left_y,right_x,right_y,
  * lt,rt,lt_button,rt_button. */
@@ -113,7 +113,7 @@ struct vpad_axis_config {
     uint32_t max_line;
 };
 
-/* A parsed [profile:<name>] section (M3). Fully validated at parse time:
+/* A parsed [profile:<name>] section. Fully validated at parse time:
  * control keys, symbolic evdev codes, polarity tokens, match tokens and
  * option ranges all carry file/line diagnostics. */
 struct vpad_profile_config {
@@ -127,9 +127,9 @@ struct vpad_profile_config {
     struct vpad_axis_config trigger[2]; /* lt, rt (src_min/src_max only) */
 };
 
-/* A parsed [device "<key>"] section (M3). The profile key overrides the
+/* A parsed [device "<key>"] section. The profile key overrides the
  * slot profile for the matching unit; the slot key is parsed now but
- * pinned to the fixed/sticky policies (M5). */
+ * reserved for the fixed/sticky policies (not implemented yet). */
 struct vpad_device_config {
     struct vpad_identity_ref id;      /* parsed composite key */
     char key[VPAD_NAME_MAX];          /* key as written in the file */
@@ -149,7 +149,7 @@ struct vpad_config {
     enum vpad_log_level log_level;
     enum vpad_bind_policy auto_bind;   /* default bind for undefined slots */
     enum vpad_grab_failure grab_failed; /* EVIOCGRAB failure behavior */
-    /* Daemon query socket (M3, docs/ARCHITECTURE.md §4.6). Default:
+    /* Daemon query socket (docs/ARCHITECTURE.md §4.6). Default:
      * $XDG_RUNTIME_DIR/vpad/daemon.sock when XDG_RUNTIME_DIR is an
      * absolute path, /run/vpad/daemon.sock otherwise. `socket = none`
      * disables the listener entirely. */
@@ -175,7 +175,7 @@ struct vpad_config_error {
 const char *config_bind_policy_name(enum vpad_bind_policy policy);
 int config_bind_policy_from_string(const char *text, enum vpad_bind_policy *out);
 
-/* Name/parse helpers for the grab_failed policy (M2). from_string returns
+/* Name/parse helpers for the grab_failed policy. from_string returns
  * 0 on success, -1 for unknown values. */
 const char *config_grab_failure_name(enum vpad_grab_failure policy);
 int config_grab_failure_from_string(const char *text,

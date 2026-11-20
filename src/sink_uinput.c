@@ -1,4 +1,4 @@
-/* sink_uinput.c - uinput output backend (M1: pad creation; M4: FF bridge).
+/* sink_uinput.c - uinput output backend (pad creation + FF bridge).
  *
  * Creates one Xbox 360-compatible virtual pad per sink object through
  * /dev/uinput: identity per docs/ARCHITECTURE.md §5.1, the full capability
@@ -106,10 +106,10 @@ static int uinput_create(struct sink *snk, const struct sink_config *cfg)
         ? cfg->device_node
         : VPAD_UINPUT_DEFAULT_PATH;
 
-    /* The uinput fd must be opened read-write (M4): FF control events
+    /* The uinput fd must be opened read-write: FF control events
      * (EV_UINPUT/UI_FF_UPLOAD, UI_FF_ERASE) are delivered as readable
      * events on this fd, and the VFS rejects read() on an O_WRONLY fd
-     * (docs/RESEARCH.md §6.3, corrected in M4). */
+     * (docs/RESEARCH.md §6.3). */
     int fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         int err = errno;
@@ -252,7 +252,7 @@ static int uinput_emit(struct sink *snk, const struct gamepad_state *state)
     return 0;
 }
 
-/* --- force feedback control events (M4, docs/ARCHITECTURE.md §5.5) --------- */
+/* --- force feedback control events (docs/ARCHITECTURE.md §5.5) ------------- */
 
 static int uinput_ff_fd(const struct sink *snk)
 {

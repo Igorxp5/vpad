@@ -1,5 +1,5 @@
 /* slot.h - slot manager owning the virtual pads. Public interface only.
- * Pad creation/shutdown implemented in M1; binding arrives in M2. */
+ * Pad creation/shutdown and binding are implemented. */
 #ifndef VPAD_SLOT_H
 #define VPAD_SLOT_H
 
@@ -12,7 +12,7 @@ struct vpad_slot {
     struct vpad_slot_config cfg;
     struct sink *pad;                  /* virtual pad owned by this slot */
     struct source *bound;              /* bound physical source, NULL if free */
-    struct ff_bridge ff;               /* pad-side FF effect table (M4) */
+    struct ff_bridge ff;               /* pad-side FF effect table */
 };
 
 struct slot_manager {
@@ -20,7 +20,7 @@ struct slot_manager {
     uint32_t n_slots;
 };
 
-/* Creates the pads through an explicit backend (M1). Pads are created in
+/* Creates the pads through an explicit backend. Pads are created in
  * slot order; each gets identity 045e:028e, version 0x0114 + slot index,
  * name "vpad Slot N", phys "vpad/slotN" (docs/ARCHITECTURE.md §5.1).
  * device_node optionally overrides the backend device node (NULL =
@@ -45,30 +45,30 @@ int slot_manager_emit_neutral(const struct slot_manager *sm);
  * initialized manager. */
 void slot_manager_shutdown(struct slot_manager *sm);
 
-/* Lowest slot with no bound source (M2). out_index is 1-based, matching
+/* Lowest slot with no bound source. out_index is 1-based, matching
  * the [slotN] numbering. Returns 0, -ENOSPC when all slots are taken, or
  * -EINVAL for invalid arguments. */
 int slot_first_free(const struct slot_manager *sm, uint32_t *out_index);
 
-/* Binds a source to a slot (M2). index is 1-based. Returns 0, -EBUSY when
+/* Binds a source to a slot. index is 1-based. Returns 0, -EBUSY when
  * the slot already has a source, or -EINVAL. */
 int slot_bind(struct slot_manager *sm, uint32_t index, struct source *src);
 
-/* Clears a binding and emits the neutral state to the pad (M2); the pad
+/* Clears a binding and emits the neutral state to the pad; the pad
  * itself persists (§5.3). index is 1-based. Returns 0 or a negative errno
  * (-ENOENT when the slot is not bound, -EINVAL for invalid arguments). */
 int slot_unbind(struct slot_manager *sm, uint32_t index);
 
-/* 0-based index of the slot bound to src, or -1 (M2). */
+/* 0-based index of the slot bound to src, or -1. */
 int slot_find_by_source(const struct slot_manager *sm,
                         const struct source *src);
 
-/* Emits one full state report to the pad of a slot (M2). index is
+/* Emits one full state report to the pad of a slot. index is
  * 1-based. Returns 0 or a negative errno. */
 int slot_emit_state(const struct slot_manager *sm, uint32_t index,
                     const struct gamepad_state *state);
 
-/* Force feedback plumbing (M4). slot_ff_fd returns the pad backend's
+/* Force feedback plumbing. slot_ff_fd returns the pad backend's
  * readable FF control fd, or -1 when there is none; the daemon polls it.
  * slot_service_ff drains the pending FF control events on the slot's pad
  * and applies them to the slot's bridge. index is 1-based. Returns the

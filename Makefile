@@ -122,7 +122,7 @@ $(BUILD)/vpad: $(OBJ)
 $(BUILD)/vpad-tests: $(LIB_OBJ) $(TEST_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-# Headless fake physical gamepad used by the gated M2 integration tests.
+# Headless fake physical gamepad used by the gated integration tests.
 # Creates a joystick-class uinput device ("vpad FakeSource ..."), presses
 # a few controls and destroys it again. No SDL needed.
 fake-source: $(FAKE_SRC)
@@ -156,7 +156,7 @@ endif
 
 check: test
 
-# M4 packaging: binary + example config + udev rules + systemd user
+# Packaging: binary + example config + udev rules + systemd user
 # service + sysusers group definition. DESTDIR-aware for distro-style
 # staging; `make uninstall` removes exactly what `make install` writes.
 install: all

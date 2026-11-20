@@ -1,6 +1,6 @@
 /* sink_uinput.h - uinput output backend. Public interface only.
- * Device creation implemented in M1; the FF control-event servicing
- * (UI_FF_UPLOAD/UI_FF_ERASE, docs/ARCHITECTURE.md §5.5) in M4. */
+ * Device creation and the FF control-event servicing
+ * (UI_FF_UPLOAD/UI_FF_ERASE, docs/ARCHITECTURE.md §5.5) are implemented. */
 #ifndef VPAD_SINK_UINPUT_H
 #define VPAD_SINK_UINPUT_H
 

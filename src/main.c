@@ -1,18 +1,18 @@
 /* main.c - vpad command line entry point, signal handling and lifecycle.
  *
- * M2 runtime: creates the configured virtual pads, emits the neutral
+ * Runtime: creates the configured virtual pads, emits the neutral
  * startup state, scans /dev/input for physical joystick sources, binds
  * them through the first-free policy, forwards mapped batches to the
  * bound slots, tracks hotplug add/remove (udev monitor or inotify),
  * emits neutral on disconnect and waits on a signalfd until
  * SIGINT/SIGTERM.
  *
- * M3 adds per-source profile selection (mapping_select_profile), the
+ * Also does per-source profile selection (mapping_select_profile), the
  * read-only `vpad discover` / `vpad list` subcommands
  * (docs/ARCHITECTURE.md §12.1) and the daemon query socket serving the
  * live slot/binding table over the §4.6 status protocol.
  *
- * M4 adds the force feedback bridge: every slot's uinput control fd is
+ * Also runs the force feedback bridge: every slot's uinput control fd is
  * polled, UI_FF_UPLOAD/UI_FF_ERASE requests are answered immediately and
  * translated to the bound source through the per-slot FF bridge
  * (docs/ARCHITECTURE.md §5.5), plus the read-only `vpad doctor`
@@ -49,7 +49,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VPAD_VERSION "0.1.0 (milestone M4)"
+#define VPAD_VERSION "0.1.0"
 
 /* Fixed source table: no heap allocation in the event hot path. */
 #define VPAD_MAX_SOURCES 16u
@@ -65,7 +65,7 @@ enum ep_tag {
     EP_HOTPLUG = 1,
     EP_IPC = 2,                          /* daemon query socket listener */
     EP_SOURCE = 3,                       /* EP_SOURCE + source index */
-    EP_SLOT = 3 + VPAD_MAX_SOURCES,      /* EP_SLOT + slot index (M4 FF) */
+    EP_SLOT = 3 + VPAD_MAX_SOURCES,      /* EP_SLOT + slot index (FF control) */
 };
 
 /* Upper bound on registered epoll fds: signal + hotplug + ipc + sources +
@@ -253,7 +253,7 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
     snprintf(se->base.name, sizeof(se->base.name), "%s", probe.name);
     source_evdev_set_grab_policy(se, ctx->cfg->grab_failed);
 
-    /* M4: make the probed FF capabilities visible to the FF bridge. */
+    /* Make the probed FF capabilities visible to the FF bridge. */
     source_evdev_caps_from_probe(&probe, &se->base.ff);
 
     rc = source_open(&se->base, path);
@@ -268,7 +268,7 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
         return index;
     }
 
-    /* M3: pick the mapping profile for this unit once its slot is known
+    /* Pick the mapping profile for this unit once its slot is known
      * (device-section profile override, then the slot reference, then
      * auto matching). Events only flow after the epoll registration. */
     struct vpad_device_info info;
@@ -396,7 +396,7 @@ static void on_hotplug_event(struct daemon_ctx *ctx, int ep_fd)
     }
 }
 
-/* --- query socket (M3, docs/ARCHITECTURE.md §4.6) --------------------------- */
+/* --- query socket (docs/ARCHITECTURE.md §4.6) -------------------------------- */
 
 /* Builds the status snapshot from daemon state only (no I/O): pad identity
  * is the deterministic §5.1 formula, bindings come from the slot manager
@@ -438,8 +438,8 @@ static void build_status_snapshot(const struct daemon_ctx *ctx,
 
 /* --- event loop ---------------------------------------------------------------- */
 
-/* M2/M4 event loop: signalfd + hotplug monitor + one fd per bound source
- * + one FF control fd per slot (M4). Returns 0 on a clean signal-driven
+/* Event loop: signalfd + hotplug monitor + one fd per bound source
+ * + one FF control fd per slot. Returns 0 on a clean signal-driven
  * shutdown, 1 on an internal error. */
 static int run_event_loop(struct daemon_ctx *ctx)
 {
@@ -497,7 +497,7 @@ static int run_event_loop(struct daemon_ctx *ctx)
     scan_sources(ctx, ep_fd,
                  (ctx->input_dir != NULL) ? ctx->input_dir : "/dev/input");
 
-    /* M4: poll every slot's FF control fd. A slot whose fd cannot be
+    /* Poll every slot's FF control fd. A slot whose fd cannot be
      * registered logs loudly: uploads on that pad block the uploading
      * application until the daemon restarts (RESEARCH §6.3). */
     for (uint32_t i = 0; i < ctx->slots.n_slots; i++) {
@@ -600,7 +600,7 @@ loop_done:
     return exit_code;
 }
 
-/* --- `vpad discover` / `vpad list` (M3, read-only) -------------------------- */
+/* --- `vpad discover` / `vpad list` (read-only) ------------------------------ */
 
 /* Human-readable exclusion reason for a non-candidate probe, or NULL when
  * the device would be bound. Mirrors source_evdev_is_candidate(). */
@@ -844,7 +844,7 @@ static int cmd_list(const struct vpad_config *cfg, const char *dir,
     return 0;
 }
 
-/* --- `vpad doctor` (M4, docs/ARCHITECTURE.md §12.4) --------------------------
+/* --- `vpad doctor` (docs/ARCHITECTURE.md §12.4) ------------------------------
  * Read-only environment health check. Exit code contract: 0 = no problems,
  * 1 = at least one problem, 2 = usage (handled in main). */
 

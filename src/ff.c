@@ -1,4 +1,4 @@
-/* ff.c - force feedback bridge (M4, docs/ARCHITECTURE.md §5.5).
+/* ff.c - force feedback bridge (docs/ARCHITECTURE.md §5.5).
  *
  * Kernel-side facts this relies on are recorded in docs/RESEARCH.md §9:
  * the uinput device reserves the pad-side effect id before the upload

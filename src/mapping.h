@@ -1,7 +1,7 @@
 /* mapping.h - physical-to-virtual control mapping. Public interface only.
  *
- * M2 shipped the built-in default profile (identity mapping for
- * Xbox-like evdev sources). M3 adds: config-loaded [profile:...] tables,
+ * Provides the built-in default profile (identity mapping for
+ * Xbox-like evdev sources), config-loaded [profile:...] tables,
  * the built-in generic fallback, symbolic evdev name lookup, hat polarity,
  * digital trigger targets, per-axis/per-trigger scaling options and
  * profile auto-selection by identity match (docs/ARCHITECTURE.md §8.6).
@@ -103,7 +103,7 @@ int mapping_lookup_code(const char *name, uint8_t *out_type, uint16_t *out_code)
  * (type, code) pair has no known symbolic name. Canonical names only. */
 const char *mapping_code_name(uint16_t ev_type, uint16_t code);
 
-/* Loads a profile for use by the forwarder (M3): a declared
+/* Loads a profile for use by the forwarder: a declared
  * [profile:<name>] section from cfg, otherwise the built-in "default" /
  * "generic" profiles. The built-ins without a declared section are
  * copied into out. Returns 0, -EINVAL for invalid arguments or -ENOENT
@@ -111,7 +111,7 @@ const char *mapping_code_name(uint16_t ev_type, uint16_t code);
 int mapping_profile_load(struct mapping_profile *out,
                          const struct vpad_config *cfg, const char *name);
 
-/* Full M3 profile decision for one source (docs/ARCHITECTURE.md §8.6):
+/* Full profile decision for one source (docs/ARCHITECTURE.md §8.6):
  *   1. a matching [device "..."] section with `profile =` wins;
  *   2. slot_ref = "auto": first declared profile whose `match` hits,
  *      else the built-in generic fallback (not an error);

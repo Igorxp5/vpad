@@ -1,5 +1,5 @@
-/* policy.c - binding policies. first-free implemented in M2 (§6.1);
- * sticky/fixed arrive in M5 through the same interface. */
+/* policy.c - binding policies. first-free is implemented (§6.1);
+ * sticky/fixed are not implemented yet and would use the same interface. */
 #include "policy.h"
 #include "log.h"
 

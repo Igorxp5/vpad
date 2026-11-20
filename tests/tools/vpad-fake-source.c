@@ -1,4 +1,4 @@
-/* vpad-fake-source.c - headless fake physical gamepad for the gated M2/M4
+/* vpad-fake-source.c - headless fake physical gamepad for the gated
  * integration tests.
  *
  * Server mode (default): creates a joystick-class uinput device (default

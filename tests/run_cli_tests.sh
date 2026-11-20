@@ -1,5 +1,5 @@
 #!/bin/sh
-# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0-M4 scope).
+# run_cli_tests.sh - black-box tests for the `vpad` CLI.
 # Usage: sh run_cli_tests.sh <vpad-binary> <example-ini-path> [repo-dir]
 #
 # Deterministic: HOME/XDG_CONFIG_HOME/VPAD_CONFIG are pointed into a
@@ -131,7 +131,7 @@ printf '[general]\nslots = 1\nbogus_key = 7\n' > "$tmp/unknown.ini"
 check "unknown key warns without failing" 0 "unknown key 'bogus_key'" \
     "$VPAD" --check-config --config "$tmp/unknown.ini"
 
-# --- M3: profile bodies, device sections and subcommands ----------------------
+# --- profile bodies, device sections and subcommands --------------------------
 printf '[profile:p]\na = NOT_A_CODE\n' > "$tmp/badcode.ini"
 check "unknown evdev code in profile fails" 1 "unknown evdev code" \
     "$VPAD" --check-config --config "$tmp/badcode.ini"
@@ -171,9 +171,9 @@ lt_button = BTN_TL2
 [device "name:vpad FakeSource *"]
 profile = fakes
 EOF
-check "full M3 profile config validates" 0 "profile 'fakes': match =" \
+check "full profile config validates" 0 "profile 'fakes': match =" \
     "$VPAD" --check-config --config "$tmp/m3.ini"
-check "M3 config prints device sections" 0 \
+check "profile config prints device sections" 0 \
     "device \"name:vpad FakeSource *\": slot = 0, profile = fakes" \
     "$VPAD" --check-config --config "$tmp/m3.ini"
 
@@ -204,7 +204,7 @@ check "list with no live pads exits 0" 0 "live pads: none" \
 check "list prints configured slots" 0 "slot 1: bind = first-free" \
     "$VPAD" list --config "$tmp/good.ini" --input-dir "$tmp/junkinput"
 
-# --- M4: `vpad doctor` (deterministic paths, pinned exit codes) ----------------
+# --- `vpad doctor` (deterministic paths, pinned exit codes) -------------------
 # /dev/null stands in for a readable+writable uinput node; an empty dir
 # for an input directory with no devices. Exit contract: 0 = no
 # problems, 1 = problems found, 2 = usage.
@@ -230,7 +230,7 @@ else
     bad "--help documents the doctor subcommand; output: $out"
 fi
 
-# --- M3: query socket config keys and the offline/daemon views -----------------
+# --- query socket config keys and the offline/daemon views --------------------
 printf '[general]\nslots = 1\nsocket = none\n' > "$tmp/nosock.ini"
 check "list honors socket = none" 0 "query socket disabled" \
     "$VPAD" list --config "$tmp/nosock.ini" --input-dir "$tmp/junkinput"
@@ -258,7 +258,7 @@ else
     bad "--help documents --socket; output: $out"
 fi
 
-# --- M1 runtime: virtual pad lifecycle ----------------------------------------
+# --- runtime: virtual pad lifecycle --------------------------------------------
 printf '[general]\nslots = 2\n' > "$tmp/two.ini"
 
 if [ -w /dev/uinput ] && [ -r /dev/uinput ]; then have_uinput=1; else have_uinput=0; fi
@@ -312,7 +312,7 @@ else
     fi
 fi
 
-# --- M2 runtime: physical source binding, disconnect and grab policy ----------
+# --- runtime: physical source binding, disconnect and grab policy -------------
 # These integration tests need a writable /dev/uinput (both the daemon pads
 # and the fake physical source are uinput devices) plus the
 # vpad-fake-source test tool (VPAD_FAKE_SOURCE_BIN). Otherwise they skip.
@@ -429,7 +429,7 @@ else
     kill -TERM "$m2b" 2>/dev/null
     wait "$m2b" 2>/dev/null
 
-    # --- M3: profile selection, discover and list ------------------------------
+    # --- profile selection, discover and list ----------------------------------
     # A stale socket file at the requested path must be reclaimed.
     touch "$tmp/m3d.sock"
     # Device-section `profile =` override wins over the slot's auto.
@@ -437,7 +437,7 @@ else
         >"$tmp/m3a.log" 2>&1 &
     m3a=$!
     sleep 0.5
-    "$FAKE_SRC" --name "vpad FakeSource M3" --duration 6 --press-at 2 \
+    "$FAKE_SRC" --name "vpad FakeSource Prof" --duration 6 --press-at 2 \
         >"$tmp/fake3.log" 2>&1 &
     fake3=$!
     if wait_log "$tmp/m3a.log" \
@@ -450,7 +450,7 @@ else
     # discover (read-only) reports identity, candidate status and the
     # profile the daemon would choose for the live fake source.
     out=$("$VPAD" discover --config "$tmp/m3.ini" --input-dir /dev/input 2>&1)
-    if printf '%s' "$out" | grep -qF "'vpad FakeSource M3'" && \
+    if printf '%s' "$out" | grep -qF "'vpad FakeSource Prof'" && \
        printf '%s' "$out" | grep -qF "candidate: yes" && \
        printf '%s' "$out" | grep -qF "identity key: vidpid:1234:5678" && \
        printf '%s' "$out" | grep -qF "profile: 'fakes'"; then
@@ -482,7 +482,7 @@ else
     # current source-to-slot binding.
     if printf '%s' "$out" | grep -qF \
         "daemon: reachable at '$tmp/m3d.sock'" && \
-       printf '%s' "$out" | grep -qF "bound: 'vpad FakeSource M3'" && \
+       printf '%s' "$out" | grep -qF "bound: 'vpad FakeSource Prof'" && \
        printf '%s' "$out" | grep -qF "key vidpid:1234:5678" && \
        printf '%s' "$out" | grep -qF "profile 'fakes'"; then
         ok "list shows live bindings from the running daemon"
@@ -508,9 +508,9 @@ else
         bad "auto with no matching profile falls back to built-in generic; log: $(cat "$tmp/m2a.log")"
     fi
 
-    # --- M4: force feedback bridge end to end ----------------------------------
+    # --- force feedback bridge end to end --------------------------------------
     # Chain: client uploads on the daemon's pad -> the daemon answers the
-    # kernel request (the M1 hazard: an unanswered upload blocks the app
+    # kernel request (the hazard: an unanswered upload blocks the app
     # for 30 s) -> translates it -> EVIOCSFF on the fake source, which
     # services it and logs it. Plays are forwarded as EV_FF events.
     printf '[general]\nslots = 1\nlog_level = debug\n' > "$tmp/m4.ini"
@@ -550,7 +550,7 @@ else
     fi
 fi
 
-# --- M1/M4 packaging: udev rules, systemd user unit, sysusers -------------------
+# --- packaging: udev rules, systemd user unit, sysusers ------------------------
 if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
     if grep -qF 'ATTRS{name}=="vpad Slot *"' "$REPO_DIR/packaging/99-vpad.rules" && \
        grep -qF 'ENV{ID_INPUT_JOYSTICK}="1"' "$REPO_DIR/packaging/99-vpad.rules"; then
@@ -594,7 +594,7 @@ else
         "sysusers file not found"
 fi
 
-# --- M4: install/uninstall round trip through DESTDIR ---------------------------
+# --- install/uninstall round trip through DESTDIR -------------------------------
 if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
     stage="$tmp/stage"
     inst_ok=0

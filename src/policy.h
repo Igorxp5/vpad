@@ -1,5 +1,5 @@
 /* policy.h - slot binding policies. Public interface only.
- * first-free implemented in M2; sticky/fixed in M5. */
+ * first-free is implemented; sticky/fixed are not implemented yet. */
 #ifndef VPAD_POLICY_H
 #define VPAD_POLICY_H
 
@@ -25,7 +25,7 @@ struct policy {
     struct slot_manager *slots;
 };
 
-/* Returns the first-free policy operations (M2). */
+/* Returns the first-free policy operations. */
 int policy_first_free_ops(const struct policy_ops **out_ops);
 
 /* Prepares a policy instance using the first-free policy over sm.

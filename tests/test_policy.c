@@ -1,6 +1,6 @@
-/* test_policy.c - policy module (M2): first-free selection, binding,
+/* test_policy.c - policy module: first-free selection, binding,
  * removal and slot exhaustion. Uses the deterministic fake sink backend
- * (no syscalls). sticky/fixed arrive in M5. */
+ * (no syscalls). sticky/fixed are not implemented yet. */
 #include "policy.h"
 #include "test.h"
 

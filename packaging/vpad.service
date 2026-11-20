@@ -1,4 +1,4 @@
-# vpad systemd user service (M4 packaging).
+# vpad systemd user service.
 #
 # Runs the daemon inside the user's session so it can create uinput pads
 # (group access via the udev rule) without root. Install through

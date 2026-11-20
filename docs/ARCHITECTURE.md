@@ -35,7 +35,7 @@ See `docs/RESEARCH.md` for the evidence behind these decisions.
 
 The Makefile defaults to `CC ?= gcc-16` and falls back to plain `gcc` when
 `gcc-16` is not installed. It must fail early if the compiler is not GCC
-major version 16. Since M0 the guard verifies `__GNUC__ == 16` (and rejects
+major version 16. The guard verifies `__GNUC__ == 16` (and rejects
 anything defining `__clang__`) via `$(CC) -E -dM`, so a compiler reporting a
 different major version, or not being GCC at all, stops the build with a
 clear message. `make clean` works even without a valid toolchain.
@@ -79,13 +79,13 @@ At minimum:
 
 `make test` must return a non-zero exit code if any test fails.
 
-Since M0: `make probe` fails early with a clear message when `pkg-config`
+`make probe` fails early with a clear message when `pkg-config`
 cannot find `sdl3`; in that case `make all`/`make test` still work and the
 probe-based tests report a skip (exit `77` convention). `make install`
-currently installs the binary and the example config; the systemd unit and
-udev rules join `install` with M4. Since M1 the fallback classification
-rule `packaging/99-vpad.rules` is shipped in the repository (§10.1) but
-not yet installed.
+installs the binary, the example config, the udev rules, the systemd user
+unit and the sysusers group definition (§10.1). The fallback
+classification rule `packaging/99-vpad.rules` is shipped in the repository
+and installed by `make install` (§10.1).
 
 ### 2.4 Source layout
 
@@ -134,11 +134,11 @@ not yet installed.
 │   ├── run_probe_tests.sh
 │   └── tools/
 │       ├── vpad-sdl3-probe.c
-│       └── vpad-fake-source.c   (M2 headless fake physical gamepad)
+│       └── vpad-fake-source.c   (headless fake physical gamepad)
 └── packaging/
-    ├── 99-vpad.rules         (M1 udev fallback classification)
-    ├── vpad.service          (arrives with M4)
-    ├── vpad.udev             (arrives with M4)
+    ├── 99-vpad.rules         (udev fallback classification + group access)
+    ├── vpad.service          (systemd user service)
+    ├── vpad.sysusers         (sysusers group definition)
     └── vpad.ini.example
 ```
 
@@ -207,7 +207,7 @@ virtual pad as a batch followed by one `EV_SYN`/`SYN_REPORT`.
 
 ```c
 struct gamepad_state {
-    uint32_t buttons;              /* bits per enum vpad_button_bit (source.h, M1) */
+    uint32_t buttons;              /* bits per enum vpad_button_bit (source.h) */
     int16_t  lx, ly;
     int16_t  rx, ry;
     uint8_t  lt, rt;
@@ -218,7 +218,7 @@ struct gamepad_state {
 struct source_ops {
     int  (*open)(struct source *src, const char *path);
     int  (*read)(struct source *src, struct gamepad_state *out);
-    /* Force feedback (M4, §5.5): upload stores the assigned physical
+    /* Force feedback (§5.5): upload stores the assigned physical
      * effect id through out_id; erase removes it; play drives it.
      * Any of the three may be NULL (dispatcher returns -ENOTSUP). */
     int  (*ff_upload)(struct source *src, const struct ff_effect *effect,
@@ -231,7 +231,7 @@ struct source_ops {
 struct sink_ops {
     int  (*create)(struct sink *snk, const struct sink_config *cfg);
     int  (*emit)(struct sink *snk, const struct gamepad_state *state);
-    /* FF control plumbing (M4, §5.5): ff_fd is the readable control fd
+    /* FF control plumbing (§5.5): ff_fd is the readable control fd
      * the daemon polls (-1 when the backend has none); service_ff
      * drains pending FF control events and applies them to the slot's
      * ff_bridge. Both may be NULL. */
@@ -250,7 +250,7 @@ struct policy_ops {
 The slot manager owns virtual pads; the policy only selects an index. This keeps
 future policies independent of uinput and mapping code.
 
-M1 pins two supporting shapes around these interfaces (`src/sink.h`,
+Two supporting shapes are pinned around these interfaces (`src/sink.h`,
 `src/slot.h`):
 
 ```c
@@ -276,8 +276,8 @@ backend, also the deterministic fault-injection seam used by tests),
 `slot_manager_init()` (uinput convenience wrapper),
 `slot_manager_emit_neutral()` and `slot_manager_shutdown()`.
 
-M2 pins the remaining contracts (`src/source_evdev.c`, `src/mapping.h`,
-`src/hotplug.h`, `src/policy.h`):
+The remaining source/mapping/hotplug/policy contracts are pinned in
+`src/source_evdev.c`, `src/mapping.h`, `src/hotplug.h` and `src/policy.h`:
 
 - `source_ops.read` returns the number of completed `SYN_REPORT` batches
   consumed by one call (>= 0) or negative errno (`-EAGAIN` nothing
@@ -296,8 +296,8 @@ M2 pins the remaining contracts (`src/source_evdev.c`, `src/mapping.h`,
   `hotplug_fd()` for epoll registration and `hotplug_next()` decoding
   add/remove events for `/dev/input/event*` nodes.
 
-M3 pins the mapping/profile contracts (`src/identity.h`, `src/mapping.h`,
-`src/config.h`, `src/source_evdev.h`):
+The mapping/profile contracts are pinned in `src/identity.h`,
+`src/mapping.h`, `src/config.h` and `src/source_evdev.h`:
 
 - `identity_parse("scheme:pattern")` / `identity_matches(ref, dev)` /
   `identity_build_canonical(dev, out_key)` implement §4.4; matching is
@@ -328,8 +328,8 @@ M3 pins the mapping/profile contracts (`src/identity.h`, `src/mapping.h`,
   (`identity_build_canonical`) at bind time so status serving performs
   no I/O.
 
-M4 pins the force feedback contracts (`src/ff.h`, `src/sink.h`,
-`src/source.h`, §5.5):
+The force feedback contracts are pinned in `src/ff.h`, `src/sink.h`,
+`src/source.h` (§5.5):
 
 - `struct ff_bridge` is the per-slot effect table: a fixed
   `VPAD_FF_EFFECTS_MAX` (16) array indexed by the pad-side effect id
@@ -379,7 +379,7 @@ worked example lives in `packaging/vpad.ini.example`; the schema skeleton:
 [general]
 slots = 1                  # 1..16 virtual pads
 log_level = info           # error|warn|info|debug|trace
-# auto_bind = first-free   # first-free|sticky|fixed (M5 for the latter two)
+# auto_bind = first-free   # first-free|sticky|fixed (latter two not implemented)
 # grab_failed = skip       # skip|continue (§8.2)
 
 [slot1]
@@ -389,7 +389,7 @@ profile = auto             # auto | declared name | default | generic
 # Per-unit override/match (§4.4):
 # [device "vidpid:054c:09cc"]
 # profile = dualshock4     # wins over the slot profile for matching units
-# slot = 1                 # parsed now, used by sticky/fixed only (M5)
+# slot = 1                 # parsed now, used by sticky/fixed only (not implemented)
 
 [profile:name]             # name: [A-Za-z0-9._-]+
 match = vidpid:045e:028e   # optional; comma list and/or repeated key (OR)
@@ -515,9 +515,9 @@ Canonical key (`identity_build_canonical()`, printed by
 `vidpid:`; when no identity source is available at all (no uniq, no
 phys, `0000:0000`) there is no canonical key (`-ENODATA`).
 
-### 4.5 Configuration implementation notes (M0-M3)
+### 4.5 Configuration implementation notes
 
-Pinned down while implementing M0-M3 (`src/config.c`, `src/identity.c`,
+Pinned down in the config implementation (`src/config.c`, `src/identity.c`,
 `src/mapping.c`, `src/main.c`):
 
 - CLI exit codes: `0` success, `1` runtime or configuration failure,
@@ -538,15 +538,15 @@ Pinned down while implementing M0-M3 (`src/config.c`, `src/identity.c`,
 - Accepted keys in `[general]`: `slots` (integer 1..16), `log_level`
   (`error|warn|info|debug|trace`), `auto_bind`
   (`first-free|sticky|fixed` — the latter two parse, warn as not yet
-  implemented (M5) and fall back to first-free at runtime), `grab_failed`
+  implemented and fall back to first-free at runtime), `grab_failed`
   (`skip|continue`, §8.2), `socket` (absolute path with at most 107
   characters or `none`; daemon query socket, §4.6).
 - Accepted keys in `[slotN]`: `bind`, `profile`.
 - Accepted keys in `[device "..."]`: `slot` (1..16, parsed now; warns that
-  only the M5 sticky/fixed policies use it), `profile`. The section key
+  only the sticky/fixed policies (not implemented) use it), `profile`. The section key
   itself must parse as an identity key (§4.4) — otherwise fatal. Duplicate
   device keys are fatal.
-- Accepted keys in `[profile:...]` (fully validated since M3):
+- Accepted keys in `[profile:...]` (fully validated):
   `match` plus every control of §4.3 and every option of §4.3. An unknown
   control/option key, an unknown symbolic evdev name, a bad polarity, a
   bad match token, an out-of-range option value, `min >= max` or a
@@ -567,7 +567,7 @@ Pinned down while implementing M0-M3 (`src/config.c`, `src/identity.c`,
   and mapped control counts, the built-in profile names, the device
   sections with their slot/profile keys, and the warning count.
 
-### 4.6 Daemon query socket and the live-status protocol (M3)
+### 4.6 Daemon query socket and the live-status protocol
 
 The daemon serves a read-only status table over an AF_UNIX
 `SOCK_STREAM` listener so `vpad list` (and other tools) can see the live
@@ -682,7 +682,7 @@ while preserving the Xbox 360 mapping. See `RESEARCH.md` §6.
 - `UI_ABS_SETUP` for absinfo.
 - `EV_SYN` after every batch.
 
-Pinned in M1: every axis gets `fuzz = 0`, `flat = 0`, `resolution = 1`
+Pinned: every axis gets `fuzz = 0`, `flat = 0`, `resolution = 1`
 and an initial `value` of 0 (neutral); there is no kernel-side deadzone,
 consumers apply their own. `ff_effects_max = 16`.
 
@@ -694,21 +694,21 @@ consumers apply their own. `ff_effects_max = 16`.
 - Do not destroy/recreate individual pads during normal operation.
 - On daemon exit, destroy pads cleanly with `UI_DEV_DESTROY`.
 
-### 5.4 M1 implementation notes
+### 5.4 uinput implementation notes
 
-Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
+Pinned down in the uinput implementation (`src/sink_uinput.c`, `src/slot.c`,
 `src/main.c`):
 
 - Startup sequence: load config → create pads in slot order (slot 1
   first) → emit one full neutral state report per pad → block in an
   `epoll` loop on a `signalfd` for SIGINT/SIGTERM (blocked process-wide
   with `sigprocmask` before the fd exists) → destroy all pads in reverse
-  slot order (`UI_DEV_DESTROY` + `close`). M1 registers no other fds;
-  source and hotplug fds arrive in M2.
+  slot order (`UI_DEV_DESTROY` + `close`). The loop registers the source
+  and hotplug fds as they appear.
 - Per-pad uinput creation order: open the node with
-  `O_WRONLY | O_NONBLOCK | O_CLOEXEC` (changed to `O_RDWR` in M4: FF
-  control events are delivered as readable events on the pad fd and
-  the VFS rejects `read()` on an `O_WRONLY` fd, RESEARCH §6.3) →
+  `O_RDWR | O_NONBLOCK | O_CLOEXEC` (FF control events are delivered as
+  readable events on the pad fd and the VFS rejects `read()` on an
+  `O_WRONLY` fd, RESEARCH §6.3) →
   `UI_SET_EVBIT` (EV_KEY, EV_ABS, EV_FF) → `UI_SET_KEYBIT` (11 buttons)
   → `UI_SET_ABSBIT` (8 axes) → `UI_SET_FFBIT` (`FF_RUMBLE`) →
   `UI_DEV_SETUP` (name, `BUS_USB` id, `ff_effects_max = 16`) →
@@ -724,23 +724,24 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
   one `SYN_REPORT`, so every consumer observes an explicit baseline.
 - `emit()` writes the full state, not a diff, followed by one
   `SYN_REPORT`; the batch is stack-allocated (no hot-path heap). A
-  diff-based emit is a possible M2 optimization.
-- FF: `EV_FF`/`FF_RUMBLE`/`ff_effects_max` are advertised. In M1 the
-  uinput fd was never read, so uploaded effects were never consumed and
-  an application uploading an FF effect blocked until the kernel's 30 s
-  request timeout (see RESEARCH §9); M1 pads must not have been used
-  with rumble enabled. M4 closed this hazard (§5.5).
+  diff-based emit is a possible optimization.
+- FF: `EV_FF`/`FF_RUMBLE`/`ff_effects_max` are advertised. An early
+  version of the daemon never read the uinput fd, so uploaded effects
+  were never consumed and an application uploading an FF effect blocked
+  until the kernel's 30 s request timeout (see RESEARCH §9); pads from
+  that version must not have been used with rumble enabled. The FF
+  bridge (§5.5) closes this hazard.
 - CLI test aids: `--once` (create pads, emit neutral, destroy, exit 0)
   and `--uinput-path <node>` (override `/dev/uinput`; lets tests inject
   open/ioctl failures deterministically).
 - udev fallback: `packaging/99-vpad.rules` sets `ID_INPUT_JOYSTICK=1`
-  for `ATTRS{name}=="vpad Slot *"`; shipped since M1, installed by
-  `make install` from M4 (§10.1).
+  for `ATTRS{name}=="vpad Slot *"`; installed by
+  `make install` (§10.1).
 - Tests locate the created `/dev/input/eventN` node by scanning
   `/dev/input` and matching `EVIOCGNAME`, because udev creates and
   removes nodes asynchronously.
 
-### 5.5 Force feedback bridge (M4)
+### 5.5 Force feedback bridge
 
 The bridge connects FF effects uploaded by applications on a virtual pad
 to the bound physical source. Kernel-side facts are recorded in
@@ -821,7 +822,7 @@ Binding lifecycle:
 - On source removed, clear the binding but keep the virtual pad.
 - On reconnect, the controller gets the lowest free slot.
 
-Pinned while implementing M2 (`src/slot.c`, `src/policy.c`):
+Pinned in the binding implementation (`src/slot.c`, `src/policy.c`):
 
 - Slot index bases: the `slot_*` API (`slot_bind`, `slot_unbind`,
   `slot_emit_state`, `slot_first_free`) uses 1-based indices matching the
@@ -844,7 +845,7 @@ All policies implement the same `policy_ops` interface.
 
 ## 7. Force feedback
 
-Implemented in M4; the pinned behavior is §5.5. Requirements:
+Implemented; the pinned behavior is §5.5. Requirements:
 
 - Enable `EV_FF`/`FF_RUMBLE` and `ff_effects_max`.
 - Read `EV_UINPUT` events from the uinput fd.
@@ -900,9 +901,10 @@ for this and document any limitation.
 - Clear slot binding.
 - Do not destroy the virtual pad.
 
-### 8.5 M2 implementation notes
+### 8.5 Source and hotplug implementation notes
 
-Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
+Pinned down in the source/hotplug implementation (`src/source_evdev.c`,
+`src/hotplug.c`,
 `src/mapping.c`, `src/main.c`):
 
 - Candidate classification is capability-bitmap based, independent of udev:
@@ -929,10 +931,10 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   last emit (`memcmp` against the per-source last-emitted state).
 - The mapping lookup key is `(ev_type, code)`, not the code alone: evdev
   code spaces overlap (`ABS_*` vs `KEY_*`). `mapping_apply` therefore
-  takes the event type explicitly. M2 shipped only the built-in default
-  profile (identity mapping of standard Xbox-like codes with clamping);
-  `mapping_profile_load` returned `-ENOSYS` until M3 implemented it
-  (§8.6).
+  takes the event type explicitly. The built-in default profile is the
+  identity mapping of standard Xbox-like codes with clamping;
+  `mapping_profile_load` loads declared `[profile:...]` sections and the
+  built-ins (§8.6).
 - Hotplug backend: a udev monitor (input subsystem filter) when vpad is
   built with libudev (`VPAD_HAVE_UDEV`, set by the Makefile via
   pkg-config); otherwise an inotify watch of `/dev/input`
@@ -947,9 +949,9 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   keeps the table current. `EPOLLHUP`/`EPOLLERR` or `-ENODEV` release
   the slot with a neutral emit.
 
-### 8.6 M3 implementation notes (mapping profiles)
+### 8.6 Mapping profile implementation notes
 
-Pinned down while implementing M3 (`src/identity.c`, `src/config.c`,
+Pinned down in the profile implementation (`src/identity.c`, `src/config.c`,
 `src/mapping.c`, `src/source_evdev.c`, `src/main.c`):
 
 - Profile selection order for one physical unit
@@ -976,7 +978,7 @@ Pinned down while implementing M3 (`src/identity.c`, `src/config.c`,
   with polarity set the hat axis to their polarity while pressed and
   clear it only when it currently equals their own polarity, so
   up/down/left/right button pairs compose correctly on one hat axis.
-- Built-in profiles: `default` (the M2 Xbox-like identity table) and
+- Built-in profiles: `default` (the Xbox-like identity table) and
   `generic` (that table plus `BTN_DPAD_*` digital d-pad rows and
   `BTN_TL2`/`BTN_TR2` digital trigger rows). `generic` is a superset
   table: rows for codes a device never reports simply never fire, and
@@ -1079,7 +1081,7 @@ pads, which Steam and Proton already consume.
 Operational requirements:
 
 - Ignore Steam virtual pads (`28de:11ff`) when enumerating sources.
-- `vpad doctor` (implemented since M4, §12.4) detects Steam virtual
+- `vpad doctor` (§12.4) detects Steam virtual
   pads and prints guidance.
 - Document per-game Steam Input settings:
   - disable Steam Input for Cemu/PCSX2/non-Steam legacy games;
@@ -1100,7 +1102,7 @@ No hardware required:
 
 - config path resolution and precedence;
 - INI parsing, defaults, unknown keys, invalid values, line numbers
-  (including the M2 `grab_failed` key and the M3 `[profile:...]` body
+  (including the `grab_failed` key and the `[profile:...]` body
   validation: control names, symbolic evdev codes, lists, `none`, hat
   polarity rules, per-axis/per-trigger options, duplicate-code and
   range errors, built-in shadowing);
@@ -1113,7 +1115,7 @@ No hardware required:
   references and the `[device]`-section override;
 - first-free policy selection, no-free-slot, disconnect/reconnect;
 - neutral state generation;
-- FF bridge (M4): pure `ff_translate_effect` fallback rules (rumble
+- FF bridge: pure `ff_translate_effect` fallback rules (rumble
   passthrough, constant/periodic→rumble scaling, rumble→constant/sine
   degradation, condition-effect drop, NULL arguments), attach/detach
   lifecycle with physical-erase bookkeeping, no-source accept-and-discard,
@@ -1146,7 +1148,7 @@ Require `/dev/input`-class access and may be skipped when unavailable:
   `vpad-sdl3-probe watch --json`;
 - verify daemon clean shutdown destroys devices.
 
-Since M1 the first, second (via `--once` with `slots = 2`) and last items
+The first, second (via `--once` with `slots = 2`) and last items
 are automated: `tests/test_sink.c` (identity, capability bitmaps,
 absinfo, event read-back, `UI_DEV_DESTROY` → `ENODEV`),
 `tests/test_slot.c` (slot order and rollback through a deterministic
@@ -1156,7 +1158,7 @@ runs through `run_probe_tests.sh` against a live daemon. All hardware-
 dependent tests exit `77` (skip) when `/dev/uinput` or SDL3 is
 unavailable.
 
-Since M2 the forwarding and disconnect items are automated too, using
+The forwarding and disconnect items are automated too, using
 `tests/tools/vpad-fake-source.c`: a headless uinput producer (no SDL)
 that creates a joystick-class device ("vpad FakeSource ..."), presses and
 releases controls on a schedule and destroys the device again. The CLI
@@ -1169,7 +1171,7 @@ daemon↔probe test: the fake source drives the virtual pad and
 `watch --name "vpad Slot 1" --expect-changes N` asserts SDL sees the
 forwarded button/axis changes.
 
-Since M3 the CLI suite also covers the read-only subcommands without any
+The CLI suite also covers the read-only subcommands without any
 hardware (`discover`/`list` over a junk input directory and a missing
 one, subcommand usage errors, query-socket config keys and the offline
 "daemon: not reachable" view) and, in the gated block, the full profile
@@ -1184,7 +1186,7 @@ daemon reclaims a stale socket file placed at its `--socket` path,
 daemon's socket, and a clean SIGTERM shutdown leaves no socket file
 behind.
 
-Since M4 the CLI suite also covers `vpad doctor` deterministically
+The CLI suite also covers `vpad doctor` deterministically
 without hardware (pinned exit codes: a `/dev/null` stand-in uinput node
 plus an empty input directory → 0; a missing uinput node or unopenable
 input directory → 1; usage → 2), the packaging files' content, and the
@@ -1195,7 +1197,7 @@ block the FF bridge is tested end to end: the fake source runs with
 daemon's pad (the condition effect must be rejected in the kernel),
 plays and erases; the fake source's log must show exactly the two
 representable uploads arriving as `FF_RUMBLE` plus the forwarded play.
-The probe suite's gated M4 test drives SDL `rumble` on the virtual pad
+The probe suite's gated rumble test drives SDL `rumble` on the virtual pad
 and asserts it reaches the physical source through the bridge.
 
 Tests must skip with a clear message, not fail, when the environment lacks
@@ -1222,20 +1224,20 @@ Build with `make probe` using `pkg-config sdl3`. Link the system SDL3 library;
 do not add SDL as a git submodule. When SDL3 is absent the target fails with
 a clear message and probe-based tests skip (exit `77`).
 
-M0 status of the probe: argument validation runs before any SDL call, so the
+Probe status: argument validation runs before any SDL call, so the
 usage-error path (exit `2`) is testable everywhere. `list`, `info` and
 `assert` (count, name, GUID, VID/PID/version, `--unique`, `--json`,
 `--timeout`, and a heuristic `--xbox-mapping` check that the SDL mapping
 string places A on button 0 and X on button 2) are implemented.
 
-Since M2, `watch` is implemented: it opens the target pad (by `--name`, or
+`watch` is implemented: it opens the target pad (by `--name`, or
 the first gamepad), polls SDL events for `--duration` seconds (default 5),
 records gamepad button/axis change and device-removed events with
 millisecond timestamps, prints them (`--json` supported) and fails with
 exit `1` when `--expect-changes N` is given and fewer changes were
 observed.
 
-Since M4, `rumble` is implemented: it opens the target joystick (by
+`rumble` is implemented: it opens the target joystick (by
 `--name` or `--index` in joystick enumeration order), calls
 `SDL_RumbleJoystick` with `--strong`/`--weak` (0xffff scale, validated
 before SDL init) for `--duration` milliseconds (default 500) and exits
@@ -1253,7 +1255,7 @@ would block SDL until the kernel's 30 s timeout.
 - four physical controllers of different models;
 - suspend/resume and hotplug.
 
-### 12.4 `vpad doctor` environment health check (M4)
+### 12.4 `vpad doctor` environment health check
 
 `vpad doctor [--config F] [--input-dir DIR] [--uinput-path NODE]` is a
 read-only check of everything that commonly breaks vpad:
@@ -1297,6 +1299,6 @@ plus a final `doctor: N problem(s), M note(s)` summary.
   touchpads.
 - Per-application profiles.
 - Control CLI/GUI (`vpad reload`, live editing); `vpad list`,
-  `vpad discover` (M3) and `vpad doctor` (M4) exist, with live
+  `vpad discover` and `vpad doctor` exist, with live
   source-to-slot bindings served by the §4.6 query socket.
 - Persistent virtual devices across daemon restarts via a small kernel sink.

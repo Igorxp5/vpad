@@ -1,4 +1,4 @@
-/* mapping.c - physical-to-virtual mapping (M2 default profile; M3 adds
+/* mapping.c - physical-to-virtual mapping (built-in default profile,
  * config-loaded profiles, the built-in generic fallback, symbolic evdev
  * name resolution, hat polarity, digital triggers, per-axis/per-trigger
  * scaling and auto-selection by identity match).
@@ -17,7 +17,7 @@
 #include <linux/input.h>
 
 /* Table-row helpers keep the tables readable and data-driven. Field order
- * matches struct mapping_entry (polarity added in M3). */
+ * matches struct mapping_entry (polarity field included). */
 #define BTN_ROW(btn_code, bit) \
     { EV_KEY, (uint16_t)(btn_code), (uint8_t)(bit), 0, MAP_BUTTON }
 #define ABS_ROW(abs_code, tgt) \

@@ -1,4 +1,4 @@
-/* sink.c - sink dispatchers (M1). */
+/* sink.c - sink dispatchers. */
 #include "sink.h"
 
 #include <errno.h>

@@ -10,11 +10,12 @@
 # pass on machines where SDL3 exists but no gamepad environment does.
 # SDL-dependent tests treat probe exit 77 as skip.
 #
-# If a vpad binary and a usable /dev/uinput exist, the M1 integration test
-# starts the daemon and asserts SDL sees the created pad with the exact
-# identity and the standard Xbox 360 mapping; the M2 integration test adds
-# a fake physical source and asserts SDL sees the forwarded changes; the
-# M4 integration test drives SDL rumble through the daemon's FF bridge.
+# If a vpad binary and a usable /dev/uinput exist, the pad-creation
+# integration test starts the daemon and asserts SDL sees the created pad
+# with the exact identity and the standard Xbox 360 mapping; the
+# forwarding integration test adds a fake physical source and asserts SDL
+# sees the forwarded changes; the rumble integration test drives SDL
+# rumble through the daemon's FF bridge.
 
 set -u
 
@@ -59,12 +60,12 @@ check_rc "rumble without target exits 2" 2 "$PROBE" rumble
 check_rc "unknown option exits 2" 2 "$PROBE" list --not-an-option
 check_rc "missing option value exits 2" 2 "$PROBE" list --name
 
-# --- argument validation for watch (M2) ----------------------------------------
+# --- argument validation for watch ------------------------------------------------
 check_rc "watch invalid --expect-changes exits 2" 2 \
     "$PROBE" watch --expect-changes not-a-number
 check_rc "watch invalid --duration exits 2" 2 "$PROBE" watch --duration -3
 
-# --- rumble argument validation (M4) --------------------------------------------
+# --- rumble argument validation ---------------------------------------------------
 check_rc "rumble invalid --strong exits 2" 2 \
     "$PROBE" rumble --name x --strong not-a-number
 check_rc "rumble out-of-range --strong exits 2" 2 \
@@ -116,7 +117,7 @@ else
         "$PROBE" rumble --name "no-such-pad-vpad-probe"
 fi
 
-# --- M1 integration: daemon-created pad is a gamepad for SDL -------------------
+# --- integration: daemon-created pad is a gamepad for SDL -----------------------
 # Runs only with a built probe, a vpad binary and a usable /dev/uinput;
 # otherwise it records a skip. The probe's own exit 77 (SDL environment
 # unavailable) is also recorded as a skip.
@@ -145,7 +146,7 @@ else
         "needs the probe, the vpad binary and a writable /dev/uinput"
 fi
 
-# --- M2 integration: forwarded physical events reach the pad through SDL ------
+# --- integration: forwarded physical events reach the pad through SDL -----------
 # Daemon + fake physical source + probe watch: SDL must observe button/axis
 # changes on 'vpad Slot 1' produced by the fake source through the daemon.
 FAKE_SRC=${VPAD_FAKE_SOURCE_BIN:-}
@@ -183,7 +184,7 @@ else
         "needs the probe, the vpad binary, vpad-fake-source and a writable /dev/uinput"
 fi
 
-# --- M4 integration: SDL rumble flows through the FF bridge --------------------
+# --- integration: SDL rumble flows through the FF bridge -------------------------
 # SDL uploads a rumble effect on the daemon's pad (EVIOCSFF); the daemon
 # answers the kernel request, translates it and applies it to the bound
 # FF-capable fake source, which services and logs it.

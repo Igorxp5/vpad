@@ -6,7 +6,7 @@
 # Path precedence: --config > $VPAD_CONFIG > $XDG_CONFIG_HOME/vpad/vpad.ini
 # > ~/.config/vpad/vpad.ini > /etc/vpad/vpad.ini
 #
-# Since M3 the [profile:...] bodies and [device "..."] sections are fully
+# The [profile:...] bodies and [device "..."] sections are fully
 # validated at load time: control keys, symbolic evdev code names, code
 # lists, hat polarity, match tokens and per-axis/per-trigger options all
 # carry file/line diagnostics. Unknown keys produce warnings, invalid
@@ -24,7 +24,7 @@ log_level = info
 # socket = /run/user/1000/vpad/daemon.sock
 # socket = none
 # Default binding policy for slots without an explicit [slotN] section.
-# Only first-free is implemented (M2); sticky/fixed are planned for M5.
+# Only first-free is implemented; sticky/fixed are not implemented yet.
 # auto_bind = first-free
 # Behavior when EVIOCGRAB fails on a physical controller:
 #   skip     - warn and ignore the device (default)
@@ -53,7 +53,7 @@ profile = auto
 # [device "vidpid:054c:09cc"]
 # profile = dualshock4
 # The slot = key is parsed now but only used by the sticky/fixed bind
-# policies (M5); first-free ignores it:
+# policies (not implemented yet); first-free ignores it:
 # slot = 1
 
 [profile:xbox360]
