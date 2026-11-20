@@ -360,7 +360,7 @@ DSU/`uhid` protocol encoders.
   skipped=14 failed=0 (14 skips: 2 real-uinput unit tests, 11 gated CLI
   tests incl. the 3 new gated IPC ones, probe suite). No stray
   processes or sockets after the suite. Docs: ARCHITECTURE §3.4/§4.5/
-  §4.6 (protocol spec)/§8.6/§12/§14, RESEARCH §6.6, PLANS M3 note,
+  §4.6 (protocol spec)/§8.6/§12/§14, RESEARCH §6.6, PLAN M3 note,
   packaging/vpad.ini.example.
 - 2026-11-20 — **M4 complete.** Delivered: the force feedback bridge
   (ARCHITECTURE §5.5, RESEARCH §9): per-slot fixed `struct ff_bridge`

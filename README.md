@@ -11,7 +11,7 @@ SIGINT/SIGTERM shutdown), binds physical controllers to slots with
 hotplug and per-device mapping profiles, bridges force feedback (rumble)
 from applications on the virtual pads to the bound physical controllers,
 and installs as a systemd **user** service with udev/sysusers packaging.
-Design and roadmap: `docs/ARCHITECTURE.md`, `.opencode/PLANS.md`,
+Design and roadmap: `docs/ARCHITECTURE.md`, `docs/PLAN.md`,
 evidence in `docs/RESEARCH.md`.
 
 ## Build

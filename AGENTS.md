@@ -5,7 +5,7 @@ are mandatory unless the user explicitly overrides them for a task.
 
 ## Read order before doing work
 
-1. `.opencode/PLANS.md` — current milestone and next step.
+1. `docs/PLAN.md` — current milestone and next step.
 2. `docs/ARCHITECTURE.md` — design, modules, interfaces and conventions.
 3. `docs/RESEARCH.md` — evidence for Linux input, uinput, udev, Cemu, PCSX2 and
    Steam behavior.
@@ -70,7 +70,7 @@ belongs to and what the next unfinished step is.
 
 ## Scope discipline
 
-- Implement against the current milestone in `.opencode/PLANS.md`; do not
+- Implement against the current milestone in `docs/PLAN.md`; do not
   silently pull future-milestone work into the current change.
 - Do not add a kernel module. The architecture is userspace `uinput` unless the
   user explicitly reopens that decision.
@@ -81,7 +81,7 @@ belongs to and what the next unfinished step is.
 
 ## Documentation duties
 
-- Update `.opencode/PLANS.md` when a milestone or task completes, including the
+- Update `docs/PLAN.md` when a milestone or task completes, including the
   progress log.
 - Update `docs/ARCHITECTURE.md` when an interface, module, config key, file
   layout or behavior changes.
@@ -139,5 +139,5 @@ Rules:
 
 Ask the user about product decisions (slot semantics, defaults, config schema).
 Do not ask about routine implementation details that the architecture already
-decides. Record any new product decision in `.opencode/PLANS.md` and
+decides. Record any new product decision in `docs/PLAN.md` and
 `docs/ARCHITECTURE.md`.

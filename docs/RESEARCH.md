@@ -672,7 +672,7 @@ immutable/verified and out-of-tree kernel modules are fragile.
 9. Force-feedback bridging complexity.
 10. Motion/touchpad/DS4 features require uhid or DSU later.
 
-Each risk and its mitigation is tracked in `ARCHITECTURE.md` and `PLANS.md`.
+Each risk and its mitigation is tracked in `ARCHITECTURE.md` and `PLAN.md`.
 
 ## 12. References
 

@@ -102,11 +102,10 @@ and installed by `make install` (§10.1).
 ├── .gitignore
 ├── .github/
 │   └── workflows/release.yml   (manual release pipeline, §10.3)
-├── .opencode/
-│   └── PLANS.md
 ├── docs/
 │   ├── RESEARCH.md
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── PLAN.md
 ├── src/
 │   ├── main.c
 │   ├── config.c / config.h
