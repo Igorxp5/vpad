@@ -47,6 +47,7 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Release version. Overridden at build time with -DVPAD_VERSION="x.y.z"
@@ -204,6 +205,44 @@ static void close_source(struct daemon_ctx *ctx, int ep_fd, unsigned int i)
     gamepad_state_neutral(&ctx->last_emitted[i]);
 }
 
+/* udev applies node ownership and permissions asynchronously after the
+ * kernel creates the device node (docs/RESEARCH.md §6.2): a node opened
+ * in the moment after its device is registered can still be 0600
+ * root:root, so an EACCES right after an add event is transient. Retry
+ * briefly before giving up; the next hotplug event still retries as
+ * before. Device attach is not the event hot path (AGENTS.md). */
+#define CANDIDATE_OPEN_RETRIES 4u
+
+static int open_candidate_node(const char *path)
+{
+    static const struct timespec retry_delay = { 0, 100000000L };
+    for (unsigned int attempt = 0u;; attempt++) {
+        int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            return fd;
+        }
+        int err = errno;
+        if (err != EACCES || attempt >= CANDIDATE_OPEN_RETRIES) {
+            if (err == EACCES) {
+                log_warn("cannot open '%s': %s (giving up after %u "
+                         "retries)", path, strerror(err),
+                         CANDIDATE_OPEN_RETRIES);
+            } else {
+                log_warn("cannot open '%s': %s (will retry on the next "
+                         "hotplug event)", path, strerror(err));
+            }
+            return -err;
+        }
+        log_debug("'%s' not accessible yet (udev may still be applying "
+                  "its permissions): retry %u/%u", path, attempt + 1u,
+                  CANDIDATE_OPEN_RETRIES);
+        while (nanosleep(&retry_delay, NULL) != 0 && errno == EINTR) {
+            /* Signals are blocked process-wide (signalfd); resume the
+             * delay if anything else interrupted it. */
+        }
+    }
+}
+
 /* Opens, probes, classifies and binds one candidate node. Any failure is
  * logged and leaves no state behind. Returns 0 or negative errno. */
 static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
@@ -226,12 +265,9 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
         return -ENOSPC;
     }
 
-    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    int fd = open_candidate_node(path);
     if (fd < 0) {
-        int err = errno;
-        log_warn("cannot open '%s': %s (will retry on the next hotplug "
-                 "event)", path, strerror(err));
-        return -err;
+        return fd;
     }
 
     struct evdev_probe probe;
