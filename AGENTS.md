@@ -90,11 +90,43 @@ Before committing:
 2. `git status` and `git diff` were reviewed; no build artifacts, editor files,
    or secrets are staged.
 3. Docs and plans reflect the change.
-4. Commit message states the milestone and the behavior, for example:
-   `M1: create persistent Xbox 360 virtual pad`.
+4. Commit message follows the Conventional Commits standard described below.
 
 Do not commit unless the user asked for a commit or the task explicitly includes
 one.
+
+### Conventional Commits
+
+All commit messages must use the Conventional Commits format:
+
+```text
+<type>[optional scope]: <description>
+```
+
+Examples:
+
+```text
+feat: something added
+feat(feature-1): something new added
+fix(config): reject duplicate slot definitions
+docs: document force feedback bridging
+test(mapping): cover inverted axes and deadzones
+```
+
+Rules:
+
+- `type` is required and lowercase. Use `feat` for new behavior, `fix` for bug
+  fixes, `docs` for documentation, `test` for tests, `build` for the Makefile or
+  toolchain, `refactor` for behavior-preserving code changes, `chore` for
+  maintenance, `perf` for performance, and `ci` for pipeline changes.
+- `scope` is optional, lowercase, and names the module, milestone or feature,
+  for example `feat(slot): add first-free policy`.
+- `description` is imperative, lowercase, and has no trailing period.
+- Use the body to explain why and to reference the milestone
+  (`Milestone: M2`) when relevant.
+- Use `!` before the colon and a `BREAKING CHANGE:` footer for breaking changes,
+  for example `feat(config)!: change slot key format`.
+- One logical change per commit; do not mix unrelated types.
 
 ## When unsure
 
