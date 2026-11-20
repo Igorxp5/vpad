@@ -52,11 +52,21 @@ One `sudo make install` stages the binary, the example config, the udev
 rule (`99-vpad.rules`: `vpad`-group access to `/dev/uinput` plus the
 pad classification fallback), the systemd user unit (`vpad.service`)
 and the sysusers file; it then creates the `vpad` group
-(`systemd-sysusers`) and reloads the udev rules. `make uninstall`
-removes exactly those files and reloads udev again; both honor
-`DESTDIR` and `PREFIX`. Staged installs (`DESTDIR=...`, used by the
-packaging scripts) skip the sysusers/udev steps so they never touch
-the build host.
+(`systemd-sysusers`), reloads the udev rules and re-applies them to
+the existing devices — including the `/dev/uinput` node itself, which
+lives in the `misc` subsystem, so a plain input-subsystem trigger
+would miss it. `make uninstall` removes exactly those files and
+reloads udev again; both honor `DESTDIR` and `PREFIX`. Staged installs
+(`DESTDIR=...`, used by the packaging scripts) skip the sysusers/udev
+steps so they never touch the build host.
+
+If `/dev/uinput` still shows `crw------- root root` after installing
+an older version (its rule was reloaded but never re-applied to the
+existing node), re-apply it with:
+
+```sh
+sudo udevadm control --reload-rules && sudo udevadm trigger --sysname-match=uinput
+```
 
 **Why installation needs sudo:** it writes into system directories,
 installs a udev rule and a sysusers group definition, creates the
@@ -66,7 +76,19 @@ systemd **user** service and gets device access through group
 membership (`vpad` for uinput, `input` for event nodes).
 
 Adding your user to the groups is the one step no installer can do for
-you, since it would have to guess which users run the daemon. Start
+you, since it would have to guess which users run the daemon. The new
+membership takes effect at the next login; to use it in the **current
+session without logging out**, run the commands that need it through
+the group:
+
+```sh
+sg vpad -c 'make test WERROR=1'   # one command with the vpad group active
+newgrp vpad                       # or an interactive shell with it
+```
+
+The systemd **user** service is the exception: the user manager keeps
+the group list from login time and `systemctl --user daemon-reexec`
+does not refresh it, so `vpad.service` needs a fresh login. Start
 the daemon per user with:
 
 ```sh
@@ -120,6 +142,10 @@ sudo systemd-sysusers
 sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG vpad,input $USER   # then log out and back in
 ```
+
+Both steps above need privilege only to change system state; to pick
+up the *group* membership without logging out, prefix the test run
+with `sg` instead: `sg vpad -c 'make test WERROR=1'`.
 
 Then run:
 

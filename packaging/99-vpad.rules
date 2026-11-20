@@ -3,6 +3,8 @@
 #
 # Installed by `make install` as $PREFIX/lib/udev/rules.d/99-vpad.rules.
 # After installing: `udevadm control --reload-rules && udevadm trigger`
+# plus `udevadm trigger --sysname-match=uinput` (the uinput node is a
+# misc-subsystem device; the default trigger alone does not reach it),
 # and re-plug the pads. The 'vpad' group is created by
 # packaging/vpad.sysusers (systemd-sysusers) or manually with
 # `groupadd vpad`; add every daemon user to it.

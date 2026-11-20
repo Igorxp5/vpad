@@ -73,6 +73,9 @@ fi
 if [ -x "%{_bindir}/udevadm" ]; then
     %{_bindir}/udevadm control --reload-rules || :
     %{_bindir}/udevadm trigger --subsystem-match=input || :
+    # /dev/uinput lives in the misc subsystem, so the input-only trigger
+    # above never re-applies the 'vpad' group/0660 rule to its node.
+    %{_bindir}/udevadm trigger --sysname-match=uinput || :
 fi
 
 %files

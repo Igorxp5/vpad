@@ -225,6 +225,7 @@ ifeq ($(DESTDIR),)
 		udevadm control --reload-rules || \
 			echo "vpad: warning: udev rule reload failed; run 'sudo udevadm control --reload-rules && sudo udevadm trigger' manually" >&2; \
 		udevadm trigger --subsystem-match=input || true; \
+		udevadm trigger --sysname-match=uinput || true; \
 	fi
 	@echo "vpad: done. Add each daemon user with: sudo usermod -aG vpad,input <user> (then re-login)"
 else

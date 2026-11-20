@@ -123,6 +123,9 @@ fi
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
     udevadm trigger --subsystem-match=input || true
+    # /dev/uinput lives in the misc subsystem, so the input-only trigger
+    # above never re-applies the 'vpad' group/0660 rule to its node.
+    udevadm trigger --sysname-match=uinput || true
 fi
 echo "vpad: add daemon users to the 'vpad' and 'input' groups, then"
 echo "vpad: enable the service with 'systemctl --user enable --now vpad.service'."
