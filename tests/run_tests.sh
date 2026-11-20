@@ -60,9 +60,9 @@ run_component() {
 
 run_component "unit tests" "$VPAD_TESTS_BIN"
 run_component "cli tests" sh "$TESTS_DIR/run_cli_tests.sh" \
-    "$VPAD_BIN" "$VPAD_REPO_DIR/packaging/vpad.ini.example"
+    "$VPAD_BIN" "$VPAD_REPO_DIR/packaging/vpad.ini.example" "$VPAD_REPO_DIR"
 run_component "probe tests" sh "$TESTS_DIR/run_probe_tests.sh" \
-    "$VPAD_PROBE_BIN"
+    "$VPAD_PROBE_BIN" "$VPAD_BIN"
 
 rm -f "$tmp_out" "$tmp_out.sum"
 

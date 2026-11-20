@@ -1,6 +1,6 @@
 #!/bin/sh
 # run_probe_tests.sh - tests for the headless vpad-sdl3-probe tool.
-# Usage: sh run_probe_tests.sh <probe-binary-path>
+# Usage: sh run_probe_tests.sh <probe-binary-path> [vpad-binary-path]
 #
 # If the probe was not built (SDL3 unavailable at build time), the whole
 # component exits 77 ("environment unavailable") - the harness records a
@@ -9,10 +9,15 @@
 # Usage-error tests (exit 2) run before any SDL initialization, so they
 # pass on machines where SDL3 exists but no gamepad environment does.
 # SDL-dependent tests treat probe exit 77 as skip.
+#
+# With a vpad binary and a usable /dev/uinput, the M1 integration test
+# starts the daemon and asserts SDL sees the created pad with the exact
+# identity and the standard Xbox 360 mapping.
 
 set -u
 
-PROBE=${1:?usage: run_probe_tests.sh <probe-binary>}
+PROBE=${1:?usage: run_probe_tests.sh <probe-binary> [vpad-binary]}
+VPAD=${2:-}
 
 ran=0
 passed=0
@@ -98,6 +103,35 @@ else
         "$PROBE" assert --name "no-such-pad-vpad-probe" --timeout 0
     check_rc "info unknown name fails with 1" 1 \
         "$PROBE" info --name "no-such-pad-vpad-probe"
+fi
+
+# --- M1 integration: daemon-created pad is a gamepad for SDL -------------------
+# Runs only with a built probe, a vpad binary and a usable /dev/uinput;
+# otherwise it records a skip. The probe's own exit 77 (SDL environment
+# unavailable) is also recorded as a skip.
+if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ]; then
+    itmp=$(mktemp -d /tmp/opencode/vpad-probe-itest.XXXXXX 2>/dev/null || \
+           mktemp -d /tmp/vpad-probe-itest.XXXXXX)
+    printf '[general]\nslots = 1\n' > "$itmp/one.ini"
+    HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
+        "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
+    daemon_pid=$!
+    "$PROBE" assert --name "v-pad Slot 1" --vid 0x045e --pid 0x028e \
+        --version 0x0114 --xbox-mapping --timeout 5 >"$itmp/assert.log" 2>&1
+    rc=$?
+    kill -TERM "$daemon_pid" 2>/dev/null
+    wait "$daemon_pid" 2>/dev/null
+    if [ "$rc" -eq 0 ]; then
+        ok "daemon pad seen by SDL: name/identity/Xbox mapping assert passes"
+    elif [ "$rc" -eq 77 ]; then
+        skip "daemon pad seen by SDL" "SDL3 environment unavailable (exit 77)"
+    else
+        bad "daemon pad seen by SDL (exit $rc); daemon: $(cat "$itmp/daemon.log"); probe: $(cat "$itmp/assert.log")"
+    fi
+    rm -rf "$itmp"
+else
+    skip "daemon pad seen by SDL" \
+        "needs the probe, the vpad binary and a writable /dev/uinput"
 fi
 
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"

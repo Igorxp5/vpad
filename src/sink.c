@@ -1,24 +1,32 @@
-/* sink.c - sink dispatchers (skeleton, M1). */
+/* sink.c - sink dispatchers (M1). */
 #include "sink.h"
 
 #include <errno.h>
 
 int sink_create(struct sink *snk, const struct sink_config *cfg)
 {
-    (void)snk;
-    (void)cfg;
-    /* Implemented in M1. */
-    return -ENOSYS;
+    if (snk == NULL || cfg == NULL || snk->ops == NULL ||
+        snk->ops->create == NULL) {
+        return -EINVAL;
+    }
+    return snk->ops->create(snk, cfg);
 }
 
 int sink_emit(const struct sink *snk, const struct gamepad_state *state)
 {
-    (void)snk;
-    (void)state;
-    return -ENOSYS;
+    if (snk == NULL || state == NULL || snk->ops == NULL ||
+        snk->ops->emit == NULL) {
+        return -EINVAL;
+    }
+    /* The pinned ops signature (ARCHITECTURE §3.4) takes a mutable sink;
+     * emit implementations must not modify it. */
+    return snk->ops->emit((struct sink *)snk, state);
 }
 
 void sink_destroy(struct sink *snk)
 {
-    (void)snk;
+    if (snk == NULL || snk->ops == NULL || snk->ops->destroy == NULL) {
+        return;
+    }
+    snk->ops->destroy(snk);
 }

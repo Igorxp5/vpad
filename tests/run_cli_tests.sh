@@ -1,14 +1,17 @@
 #!/bin/sh
-# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0 scope).
-# Usage: sh run_cli_tests.sh <vpad-binary> <example-ini-path>
+# run_cli_tests.sh - black-box tests for the `vpad` CLI (M0 + M1 scope).
+# Usage: sh run_cli_tests.sh <vpad-binary> <example-ini-path> [repo-dir]
 #
 # Deterministic: HOME/XDG_CONFIG_HOME/VPAD_CONFIG are pointed into a
-# throwaway temp dir. Prints one SUMMARY line.
+# throwaway temp dir. uinput-dependent success tests skip when the host
+# does not allow creating devices through /dev/uinput. Prints one
+# SUMMARY line.
 
 set -u
 
-VPAD=${1:?usage: run_cli_tests.sh <vpad-binary> <example-ini>}
+VPAD=${1:?usage: run_cli_tests.sh <vpad-binary> <example-ini> [repo-dir]}
 EXAMPLE_INI=${2:-}
+REPO_DIR=${3:-}
 
 ran=0
 passed=0
@@ -52,7 +55,8 @@ mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 check "unknown option exits 2" 2 "unknown option" "$VPAD" --bogus
 check "missing --config value exits 2" 2 "requires an argument" \
     "$VPAD" --config
-check "no-args runtime reports not-implemented" 1 "not implemented" "$VPAD"
+check "missing --uinput-path value exits 2" 2 "requires an argument" \
+    "$VPAD" --uinput-path
 check "--help exits 0" 0 "usage:" "$VPAD" --help
 check "--version exits 0" 0 "v-pad" "$VPAD" --version
 
@@ -126,6 +130,73 @@ check "undefined profile reference fails" 1 "no matching [profile:missing]" \
 printf '[general]\nslots = 1\nbogus_key = 7\n' > "$tmp/unknown.ini"
 check "unknown key warns without failing" 0 "unknown key 'bogus_key'" \
     "$VPAD" --check-config --config "$tmp/unknown.ini"
+
+# --- M1 runtime: virtual pad lifecycle ----------------------------------------
+printf '[general]\nslots = 2\n' > "$tmp/two.ini"
+
+if [ -w /dev/uinput ]; then have_uinput=1; else have_uinput=0; fi
+
+# Error paths that work without uinput access.
+check "missing uinput node fails clearly" 1 "cannot open uinput device node" \
+    "$VPAD" --once --config "$tmp/two.ini" \
+    --uinput-path "$tmp/no-such-uinput-node"
+out=$("$VPAD" --once --config "$tmp/two.ini" --uinput-path \
+      "$tmp/no-such-uinput-node" 2>&1)
+if printf '%s' "$out" | grep -qF "$tmp/no-such-uinput-node"; then
+    ok "uinput error message names the failing node"
+else
+    bad "uinput error message names the failing node; output: $out"
+fi
+
+check "non-uinput node fails with ioctl context" 1 "UI_SET_EVBIT" \
+    "$VPAD" --once --config "$tmp/two.ini" --uinput-path /dev/null
+
+if [ "$have_uinput" -eq 0 ]; then
+    check "daemon without uinput access exits 1" 1 \
+        "cannot open uinput device node" "$VPAD" --config "$tmp/two.ini"
+else
+    skip "daemon without uinput access exits 1" "/dev/uinput is writable here"
+
+    check "--once creates and destroys both pads" 0 \
+        "destroyed virtual pad 'v-pad Slot 2'" \
+        "$VPAD" --once --config "$tmp/two.ini"
+    out=$("$VPAD" --once --config "$tmp/two.ini" 2>&1)
+    if printf '%s' "$out" | grep -qF "created virtual pad 'v-pad Slot 1'" && \
+       printf '%s' "$out" | grep -qF "created virtual pad 'v-pad Slot 2'" && \
+       printf '%s' "$out" | grep -qF "emitted neutral state reports on 2"; then
+        ok "--once reports creation, slot order and neutral baseline"
+    else
+        bad "--once reports creation, slot order and neutral baseline; output: $out"
+    fi
+
+    # Graceful shutdown: SIGTERM must exit 0 after destroying the pads.
+    "$VPAD" --config "$tmp/two.ini" >"$tmp/daemon.log" 2>&1 &
+    daemon_pid=$!
+    sleep 0.5
+    kill -TERM "$daemon_pid" 2>/dev/null
+    rc=0
+    wait "$daemon_pid" || rc=$?
+    if [ "$rc" -eq 0 ] && \
+       grep -qF "shutting down" "$tmp/daemon.log" && \
+       grep -qF "destroyed virtual pad 'v-pad Slot 2'" "$tmp/daemon.log"; then
+        ok "SIGTERM shuts the daemon down cleanly (exit 0)"
+    else
+        bad "SIGTERM shuts the daemon down cleanly (exit 0); rc=$rc log: $(cat "$tmp/daemon.log")"
+    fi
+fi
+
+# --- M1 packaging: udev fallback rule ------------------------------------------
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
+    if grep -qF 'ATTRS{name}=="v-pad Slot *"' "$REPO_DIR/packaging/99-vpad.rules" && \
+       grep -qF 'ENV{ID_INPUT_JOYSTICK}="1"' "$REPO_DIR/packaging/99-vpad.rules"; then
+        ok "packaging/99-vpad.rules classifies v-pad pads as joysticks"
+    else
+        bad "packaging/99-vpad.rules content unexpected"
+    fi
+else
+    skip "packaging/99-vpad.rules classifies v-pad pads as joysticks" \
+        "rule file not found"
+fi
 
 # --- path precedence -----------------------------------------------------------
 mkdir -p "$XDG_CONFIG_HOME/vpad" "$HOME/.config/vpad"

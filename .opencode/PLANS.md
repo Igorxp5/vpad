@@ -61,6 +61,8 @@ Tests:
 
 ## M1 — One virtual pad
 
+Status: **complete** (2026-11-20).
+
 Goal: a persistent Xbox 360 pad visible to the system.
 
 - `sink_uinput` creates one pad:
@@ -203,3 +205,30 @@ DSU/`uhid` protocol encoders.
   `auto_bind` key; `sticky`/`fixed` bind values parse-and-warn (runtime
   M5); profile-name charset `[A-Za-z0-9._-]+`; profile bodies validated
   only from M3; CLI exit codes 0/1/2.
+- 2026-11-20 — **M1 complete.** Delivered: `sink_uinput` creates Xbox 360
+  pads through `/dev/uinput` (`BUS_USB`, `045e:028e`, version `0x0114 +
+  slot`, name `v-pad Slot N`, phys `vpad/slotN`; 11 buttons, 8 axes with
+  `UI_ABS_SETUP` metadata, hat −1..1; `EV_FF` + `FF_RUMBLE` advertised
+  with `ff_effects_max = 16`; uploads consumed only from M4); slot
+  manager owns the pads (`slot_manager_init_backend()` doubles as the
+  deterministic fake-backend fault-injection seam and rolls back
+  already-created pads on partial failure); startup emits one full
+  neutral state batch per pad; `main.c` daemon lifecycle (`signalfd` +
+  `epoll`, SIGINT/SIGTERM → clean `UI_DEV_DESTROY` shutdown); CLI test
+  aids `--once` and `--uinput-path`; `packaging/99-vpad.rules` udev
+  fallback classification rule (installed with M4). New tests: unit
+  success/error paths for sink and slot (fake backend, argument
+  validation), gated real-uinput integration tests (identity,
+  capability bitmaps, absinfo, event read-back, destroy → `ENODEV`),
+  CLI tests for missing/non-uinput/no-permission node failures and
+  SIGTERM shutdown, and a probe `assert` integration test against the
+  live daemon. On this host `/dev/uinput` is `crw------- root`, so the
+  real-uinput tests skip (exit 77); their skip paths are exercised by
+  every run. Verification: `make test WERROR=1` → ran=67 passed=64
+  skipped=3 failed=0 (skips: 2 real-uinput tests + probe suite, no
+  SDL3). New decisions recorded in ARCHITECTURE §5.4: neutral startup
+  baseline = one full 20-event state batch + `SYN_REPORT`; `emit()`
+  sends full state, not a diff; absinfo `fuzz = flat = 0`,
+  `resolution = 1`; `sink_config.device_node` override plus
+  `--once`/`--uinput-path` flags; udev fallback rule at
+  `packaging/99-vpad.rules`.

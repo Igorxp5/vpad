@@ -1,14 +1,130 @@
-/* slot.c - slot manager (skeleton, M1/M2). */
+/* slot.c - slot manager (M1: pad creation/shutdown; M2: binding). */
 #include "slot.h"
+#include "sink_uinput.h"
+#include "log.h"
 
 #include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Virtual pad identity (docs/ARCHITECTURE.md §5.1). Do not offset the
+ * product ID; uniqueness comes from version and name. */
+#define VPAD_ID_VENDOR       0x045eu
+#define VPAD_ID_PRODUCT      0x028eu
+#define VPAD_ID_VERSION_BASE 0x0114u
+
+/* Builds the per-slot sink_config (§5.1). index is 0-based. */
+static void slot_build_sink_config(struct sink_config *out, uint32_t index,
+                                   const char *device_node)
+{
+    memset(out, 0, sizeof(*out));
+    out->vendor = VPAD_ID_VENDOR;
+    out->product = VPAD_ID_PRODUCT;
+    out->version = (uint16_t)(VPAD_ID_VERSION_BASE + index);
+    snprintf(out->name, sizeof(out->name), "v-pad Slot %u", index + 1u);
+    snprintf(out->phys, sizeof(out->phys), "vpad/slot%u", index + 1u);
+    out->device_node = device_node;
+}
+
+int slot_manager_init_backend(struct slot_manager *sm,
+                              const struct vpad_config *cfg,
+                              const struct sink_backend *backend,
+                              const char *device_node)
+{
+    if (sm == NULL || cfg == NULL || backend == NULL ||
+        backend->ops == NULL || backend->ops->create == NULL ||
+        backend->object_size < sizeof(struct sink)) {
+        return -EINVAL;
+    }
+    if (cfg->slots == 0u || cfg->slots > VPAD_MAX_SLOTS) {
+        return -EINVAL;
+    }
+
+    memset(sm, 0, sizeof(*sm));
+    sm->n_slots = cfg->slots;
+
+    for (uint32_t i = 0; i < sm->n_slots; i++) {
+        sm->slots[i].cfg = cfg->slot[i];
+
+        /* Sink objects are allocated once at startup; the event hot path
+         * never allocates (AGENTS.md). */
+        void *mem = calloc(1, backend->object_size);
+        if (mem == NULL) {
+            log_error("cannot allocate sink object for slot %u: %s",
+                      i + 1u, strerror(errno));
+            slot_manager_shutdown(sm);
+            return -ENOMEM;
+        }
+
+        struct sink *pad = (struct sink *)mem;
+        pad->ops = backend->ops;
+
+        struct sink_config scfg;
+        slot_build_sink_config(&scfg, i, device_node);
+
+        int rc = backend->ops->create(pad, &scfg);
+        if (rc != 0) {
+            log_error("failed to create virtual pad for slot %u ('%s'): %s",
+                      i + 1u, scfg.name, strerror(-rc));
+            free(mem);
+            slot_manager_shutdown(sm);
+            return rc;
+        }
+        sm->slots[i].pad = pad;
+        sm->slots[i].bound = NULL;
+    }
+    return 0;
+}
 
 int slot_manager_init(struct slot_manager *sm, const struct vpad_config *cfg)
 {
-    (void)sm;
-    (void)cfg;
-    /* Implemented in M1 (creates uinput pads in slot order). */
-    return -ENOSYS;
+    return slot_manager_init_backend(sm, cfg, &sink_uinput_backend, NULL);
+}
+
+int slot_manager_emit_neutral(const struct slot_manager *sm)
+{
+    if (sm == NULL) {
+        return -EINVAL;
+    }
+    struct gamepad_state state;
+    gamepad_state_neutral(&state);
+
+    int first_error = 0;
+    for (uint32_t i = 0; i < sm->n_slots; i++) {
+        const struct sink *pad = sm->slots[i].pad;
+        if (pad == NULL) {
+            continue;
+        }
+        int rc = sink_emit(pad, &state);
+        if (rc != 0) {
+            log_error("neutral state report on slot %u failed: %s",
+                      i + 1u, strerror(-rc));
+            if (first_error == 0) {
+                first_error = rc;
+            }
+        }
+    }
+    if (first_error == 0) {
+        log_info("emitted neutral state reports on %u pad(s)", sm->n_slots);
+    }
+    return first_error;
+}
+
+void slot_manager_shutdown(struct slot_manager *sm)
+{
+    if (sm == NULL) {
+        return;
+    }
+    for (uint32_t i = sm->n_slots; i > 0u; i--) {
+        struct sink *pad = sm->slots[i - 1u].pad;
+        if (pad != NULL) {
+            sm->slots[i - 1u].pad = NULL;
+            sink_destroy(pad);
+            free(pad);
+        }
+        sm->slots[i - 1u].bound = NULL;
+    }
+    sm->n_slots = 0u;
 }
 
 int slot_first_free(const struct slot_manager *sm, uint32_t *out_index)

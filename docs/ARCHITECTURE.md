@@ -83,7 +83,9 @@ Since M0: `make probe` fails early with a clear message when `pkg-config`
 cannot find `sdl3`; in that case `make all`/`make test` still work and the
 probe-based tests report a skip (exit `77` convention). `make install`
 currently installs the binary and the example config; the systemd unit and
-udev rules join `install` with M4.
+udev rules join `install` with M4. Since M1 the fallback classification
+rule `packaging/99-vpad.rules` is shipped in the repository (§10.1) but
+not yet installed.
 
 ### 2.4 Source layout
 
@@ -131,6 +133,7 @@ udev rules join `install` with M4.
 │   └── tools/
 │       └── vpad-sdl3-probe.c
 └── packaging/
+    ├── 99-vpad.rules         (M1 udev fallback classification)
     ├── vpad.service          (arrives with M4)
     ├── vpad.udev             (arrives with M4)
     └── vpad.ini.example
@@ -201,7 +204,7 @@ virtual pad as a batch followed by one `EV_SYN`/`SYN_REPORT`.
 
 ```c
 struct gamepad_state {
-    uint32_t buttons;
+    uint32_t buttons;              /* bits per enum vpad_button_bit (source.h, M1) */
     int16_t  lx, ly;
     int16_t  rx, ry;
     uint8_t  lt, rt;
@@ -232,6 +235,32 @@ struct policy_ops {
 
 The slot manager owns virtual pads; the policy only selects an index. This keeps
 future policies independent of uinput and mapping code.
+
+M1 pins two supporting shapes around these interfaces (`src/sink.h`,
+`src/slot.h`):
+
+```c
+struct sink_config {                 /* per-pad identity + creation inputs */
+    uint16_t vendor, product, version;
+    char name[64];
+    char phys[64];
+    const char *device_node;         /* backend node override (e.g. an
+                                      * alternative uinput node); NULL =
+                                      * backend default */
+};
+
+struct sink_backend {                /* factory the slot manager uses */
+    const struct sink_ops *ops;
+    size_t object_size;              /* >= sizeof(struct sink) */
+};
+```
+
+The slot manager allocates one backend object per slot with `calloc`
+(startup only), sets `ops`, fills `sink_config` per §5.1 and calls
+`create`. Public entry points: `slot_manager_init_backend()` (explicit
+backend, also the deterministic fault-injection seam used by tests),
+`slot_manager_init()` (uinput convenience wrapper),
+`slot_manager_emit_neutral()` and `slot_manager_shutdown()`.
 
 ## 4. Configuration
 
@@ -481,6 +510,10 @@ while preserving the Xbox 360 mapping. See `RESEARCH.md` §6.
 - `UI_ABS_SETUP` for absinfo.
 - `EV_SYN` after every batch.
 
+Pinned in M1: every axis gets `fuzz = 0`, `flat = 0`, `resolution = 1`
+and an initial `value` of 0 (neutral); there is no kernel-side deadzone,
+consumers apply their own. `ff_effects_max = 16`.
+
 ### 5.3 Lifetime
 
 - Create all configured virtual pads at startup, in slot order.
@@ -488,6 +521,49 @@ while preserving the Xbox 360 mapping. See `RESEARCH.md` §6.
 - On physical disconnect, emit neutral state and keep the virtual pad.
 - Do not destroy/recreate individual pads during normal operation.
 - On daemon exit, destroy pads cleanly with `UI_DEV_DESTROY`.
+
+### 5.4 M1 implementation notes
+
+Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
+`src/main.c`):
+
+- Startup sequence: load config → create pads in slot order (slot 1
+  first) → emit one full neutral state report per pad → block in an
+  `epoll` loop on a `signalfd` for SIGINT/SIGTERM (blocked process-wide
+  with `sigprocmask` before the fd exists) → destroy all pads in reverse
+  slot order (`UI_DEV_DESTROY` + `close`). M1 registers no other fds;
+  source and hotplug fds arrive in M2.
+- Per-pad uinput creation order: open the node with
+  `O_WRONLY | O_NONBLOCK | O_CLOEXEC` → `UI_SET_EVBIT` (EV_KEY, EV_ABS,
+  EV_FF) → `UI_SET_KEYBIT` (11 buttons) → `UI_SET_ABSBIT` (8 axes) →
+  `UI_SET_FFBIT` (`FF_RUMBLE`) → `UI_DEV_SETUP` (name, `BUS_USB` id,
+  `ff_effects_max = 16`) → `UI_ABS_SETUP` per axis → `UI_SET_PHYS` →
+  `UI_DEV_CREATE`. Any failure closes the fd, logs the failing ioctl and
+  node, and aborts startup.
+- Partial creation failure rolls back: `slot_manager_init_backend()`
+  destroys every already-created pad and leaves all slot pad pointers
+  NULL before returning the error.
+- "Nonzero neutral state" is implemented as one full non-empty state
+  report per pad at startup: a single batch of 20 `input_event` records
+  (all 11 button codes released, all 8 axis codes at center/zero) plus
+  one `SYN_REPORT`, so every consumer observes an explicit baseline.
+- `emit()` writes the full state, not a diff, followed by one
+  `SYN_REPORT`; the batch is stack-allocated (no hot-path heap). A
+  diff-based emit is a possible M2 optimization.
+- FF: `EV_FF`/`FF_RUMBLE`/`ff_effects_max` are advertised, but the
+  uinput fd is never read before M4, so uploaded effects are never
+  consumed. An application uploading an FF effect may block until the
+  M4 bridge acknowledges uploads (see RESEARCH §9); M1 pads must not be
+  used with rumble enabled.
+- CLI test aids: `--once` (create pads, emit neutral, destroy, exit 0)
+  and `--uinput-path <node>` (override `/dev/uinput`; lets tests inject
+  open/ioctl failures deterministically).
+- udev fallback: `packaging/99-vpad.rules` sets `ID_INPUT_JOYSTICK=1`
+  for `ATTRS{name}=="v-pad Slot *"`; shipped since M1, installed by
+  `make install` from M4 (§10.1).
+- Tests locate the created `/dev/input/eventN` node by scanning
+  `/dev/input` and matching `EVIOCGNAME`, because udev creates and
+  removes nodes asynchronously.
 
 ## 6. Slot and binding policy
 
@@ -605,6 +681,10 @@ SUBSYSTEM=="input", ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 
 Do not make `/dev/uinput` world-writable.
 
+Since M1 the repository ships the classification fallback rule as
+`packaging/99-vpad.rules` (the `ID_INPUT_JOYSTICK` line above). The
+group-access rules and `make install` wiring arrive with M4.
+
 ### 10.2 systemd
 
 Provide a user service (`vpad.service`) with:
@@ -652,7 +732,7 @@ No hardware required:
 
 ### 12.2 Integration tests
 
-Require `/dev/uinput` and may be skipped when unavailable:
+Require `/dev/input`-class access and may be skipped when unavailable:
 
 - create one virtual pad, verify capabilities and identity via evdev ioctls;
 - create multiple pads, verify unique names/versions/GUIDs;
@@ -661,6 +741,16 @@ Require `/dev/uinput` and may be skipped when unavailable:
 - verify forwarded input and the neutral state on source disconnect with
   `vpad-sdl3-probe watch --json`;
 - verify daemon clean shutdown destroys devices.
+
+Since M1 the first, second (via `--once` with `slots = 2`) and last items
+are automated: `tests/test_sink.c` (identity, capability bitmaps,
+absinfo, event read-back, `UI_DEV_DESTROY` → `ENODEV`),
+`tests/test_slot.c` (slot order and rollback through a deterministic
+fake backend, plus a real-uinput variant) and the CLI suite (creation
+order logs, SIGTERM shutdown, uinput error paths). The SDL3 probe item
+runs through `run_probe_tests.sh` against a live daemon. All hardware-
+dependent tests exit `77` (skip) when `/dev/uinput` or SDL3 is
+unavailable.
 
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.

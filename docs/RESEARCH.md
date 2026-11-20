@@ -278,6 +278,40 @@ Reference:
 - <https://wiki.libsdl.org/SDL3/README-linux>
 - <https://discourse.libsdl.org/t/uinput-controller/27972>
 
+### 6.3 uinput creation facts (M1)
+
+Used by `src/sink_uinput.c`. Sources: `include/uapi/linux/uinput.h`, the
+kernel uinput documentation and the host checks noted below.
+
+- `/dev/uinput` requires write access. A write-only fd is sufficient to
+  declare capabilities, create the device, inject events and (from M4)
+  read `EV_UINPUT` control events; the kernel docs example and `fftest`
+  use `O_WRONLY`.
+- Host check (2026-11-20, Fedora): the node is `crw------- root root`,
+  unprivileged open fails with `EACCES`; v-pad must then log a fatal,
+  actionable error naming the node and exit non-zero.
+- Host check: setup ioctls issued against a non-uinput node (e.g.
+  `/dev/null`) fail with `ENOTTY` ("Inappropriate ioctl for device").
+- Creation order used: `UI_SET_EVBIT`/`UI_SET_KEYBIT`/`UI_SET_ABSBIT`/
+  `UI_SET_FFBIT`, then `UI_DEV_SETUP` (name, id, `ff_effects_max`),
+  `UI_ABS_SETUP` per axis, then `UI_DEV_CREATE`. `UI_SET_PHYS` takes as
+  its third argument a pointer to a NUL-terminated string (uapi header).
+- The evdev node `/dev/input/eventN` appears asynchronously via udev
+  after `UI_DEV_CREATE` (and disappears asynchronously after
+  `UI_DEV_DESTROY`). Tooling must locate it by name (`EVIOCGNAME`), not
+  by assuming an index.
+- An evdev client only observes injected events written after its
+  `open()`; before that, button state reads as 0 via `EVIOCGKEY` and
+  axis state reads from the `UI_ABS_SETUP` values. (Assumption from the
+  evdev core; `tests/test_sink.c` opens the node before emitting and
+  verifies the read-back wherever `/dev/uinput` is usable.)
+- After `UI_DEV_DESTROY`, evdev fds opened for that device fail with
+  `ENODEV`. (Assumption; verified by the gated `tests/test_sink.c`
+  integration test.)
+- Writing a trailing `EV_SYN`/`SYN_REPORT` record with the batch to the
+  uinput fd yields exactly one sync frame on evdev consumers (standard
+  uinput usage per the kernel docs example).
+
 ## 7. User-space vs kernel-space
 
 ### 7.1 User-space with uinput
@@ -407,6 +441,14 @@ uinput supports force feedback through:
 The daemon must translate uploaded effects to the physical device with
 `EVIOCSFF`, forward play/stop `EV_FF` events, and degrade gracefully when the
 physical device lacks an effect type. Most games only need `FF_RUMBLE`.
+
+M1 interim state: the virtual pads advertise `EV_FF`/`FF_RUMBLE` but the
+daemon never reads `UI_FF_UPLOAD`/`UI_FF_ERASE` from the uinput fd until
+M4. Assumption (to verify in M4): the kernel input force-feedback core
+waits for the userspace `UI_END_FF_UPLOAD` acknowledgment, so an
+application uploading an effect to an M1 pad may block until the upload
+times out or the device is destroyed. M1 pads therefore must not be used
+with rumble enabled.
 
 Reference:
 

@@ -5,6 +5,7 @@
 
 #include "source.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Virtual pad identity and capabilities (docs/ARCHITECTURE.md §5). */
@@ -14,6 +15,8 @@ struct sink_config {
     uint16_t version;                  /* 0x0114 + slot index */
     char name[64];                     /* "v-pad Slot N" */
     char phys[64];                     /* "vpad/slotN" */
+    const char *device_node;           /* backend node override, e.g.
+                                        * /dev/uinput; NULL = backend default */
 };
 
 struct sink;
@@ -33,7 +36,15 @@ struct sink {
     void *impl;                        /* backend-private data */
 };
 
-/* Dispatchers (M1). Return 0 or negative errno; -ENOSYS until then. */
+/* Backend factory descriptor: tells the slot manager how to allocate and
+ * create one sink object (M1). */
+struct sink_backend {
+    const struct sink_ops *ops;
+    size_t object_size;                /* sizeof the backend sink object,
+                                        * must be >= sizeof(struct sink) */
+};
+
+/* Dispatchers (M1). Return 0 or negative errno. */
 int sink_create(struct sink *snk, const struct sink_config *cfg);
 int sink_emit(const struct sink *snk, const struct gamepad_state *state);
 void sink_destroy(struct sink *snk);

@@ -6,6 +6,23 @@
 #include <limits.h>
 #include <stdint.h>
 
+/* Bit positions inside gamepad_state.buttons. The sink backend maps each
+ * bit to its fixed evdev code (docs/ARCHITECTURE.md §5.2). */
+enum vpad_button_bit {
+    VPAD_BTN_SOUTH = 0,                  /* Xbox A */
+    VPAD_BTN_EAST,                       /* Xbox B */
+    VPAD_BTN_NORTH,                      /* Xbox X */
+    VPAD_BTN_WEST,                       /* Xbox Y */
+    VPAD_BTN_TL,                         /* left bumper */
+    VPAD_BTN_TR,                         /* right bumper */
+    VPAD_BTN_SELECT,                     /* back */
+    VPAD_BTN_START,
+    VPAD_BTN_MODE,                       /* guide */
+    VPAD_BTN_THUMBL,
+    VPAD_BTN_THUMBR,
+    VPAD_BTN_COUNT
+};
+
 /* Normalized, layout-independent gamepad state (docs/ARCHITECTURE.md §3.4). */
 struct gamepad_state {
     uint32_t buttons;
