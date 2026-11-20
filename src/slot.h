@@ -22,7 +22,7 @@ struct slot_manager {
 
 /* Creates the pads through an explicit backend (M1). Pads are created in
  * slot order; each gets identity 045e:028e, version 0x0114 + slot index,
- * name "v-pad Slot N", phys "vpad/slotN" (docs/ARCHITECTURE.md §5.1).
+ * name "vpad Slot N", phys "vpad/slotN" (docs/ARCHITECTURE.md §5.1).
  * device_node optionally overrides the backend device node (NULL =
  * backend default). On any creation failure, already-created pads are
  * destroyed and all slot pad pointers are NULL. Returns 0 or negative

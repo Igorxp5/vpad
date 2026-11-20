@@ -1,4 +1,4 @@
-/* log.h - leveled logger for v-pad. Public interface only. */
+/* log.h - leveled logger for vpad. Public interface only. */
 #ifndef VPAD_LOG_H
 #define VPAD_LOG_H
 
@@ -18,7 +18,7 @@ int log_level_from_string(const char *name, enum vpad_log_level *out);
 const char *log_level_name(enum vpad_log_level level);
 
 /* Threshold state. This single instance is owned by the daemon context;
- * it is the only process-wide mutable state in v-pad. */
+ * it is the only process-wide mutable state in vpad. */
 void log_set_level(enum vpad_log_level level);
 enum vpad_log_level log_get_level(void);
 

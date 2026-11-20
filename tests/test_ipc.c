@@ -43,7 +43,7 @@ static void make_snapshot(struct vpad_status_snapshot *snap)
 
     snap->slots[0].index = 1u;
     snprintf(snap->slots[0].pad_name, sizeof(snap->slots[0].pad_name),
-             "v-pad Slot 1");
+             "vpad Slot 1");
     snprintf(snap->slots[0].pad_phys, sizeof(snap->slots[0].pad_phys),
              "vpad/slot1");
     snap->slots[0].vendor = 0x045eu;
@@ -58,7 +58,7 @@ static void make_snapshot(struct vpad_status_snapshot *snap)
 
     snap->slots[1].index = 2u;
     snprintf(snap->slots[1].pad_name, sizeof(snap->slots[1].pad_name),
-             "v-pad Slot 2");
+             "vpad Slot 2");
     snprintf(snap->slots[1].pad_phys, sizeof(snap->slots[1].pad_phys),
              "vpad/slot2");
     snap->slots[1].vendor = 0x045eu;

@@ -127,7 +127,7 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ]; then
     HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
-    "$PROBE" assert --name "v-pad Slot 1" --vid 0x045e --pid 0x028e \
+    "$PROBE" assert --name "vpad Slot 1" --vid 0x045e --pid 0x028e \
         --version 0x0114 --xbox-mapping --timeout 5 >"$itmp/assert.log" 2>&1
     rc=$?
     kill -TERM "$daemon_pid" 2>/dev/null
@@ -147,7 +147,7 @@ fi
 
 # --- M2 integration: forwarded physical events reach the pad through SDL ------
 # Daemon + fake physical source + probe watch: SDL must observe button/axis
-# changes on 'v-pad Slot 1' produced by the fake source through the daemon.
+# changes on 'vpad Slot 1' produced by the fake source through the daemon.
 FAKE_SRC=${VPAD_FAKE_SOURCE_BIN:-}
 if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ] && \
    [ -n "$FAKE_SRC" ] && [ -x "$FAKE_SRC" ]; then
@@ -158,12 +158,12 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -w /dev/uinput ] && \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
     # Wait for the virtual pad to appear, then inject physical events.
-    "$PROBE" assert --name "v-pad Slot 1" --timeout 5 >/dev/null 2>&1
+    "$PROBE" assert --name "vpad Slot 1" --timeout 5 >/dev/null 2>&1
     "$FAKE_SRC" --name "vpad ProbeSource" --duration 4 --press-at 1 \
         >"$itmp/fake.log" 2>&1 &
     fake_pid=$!
     sleep 0.3
-    "$PROBE" watch --name "v-pad Slot 1" --duration 3 --expect-changes 4 \
+    "$PROBE" watch --name "vpad Slot 1" --duration 3 --expect-changes 4 \
         >"$itmp/watch.log" 2>&1
     rc=$?
     kill -TERM "$fake_pid" 2>/dev/null
@@ -195,12 +195,12 @@ if [ -n "$VPAD" ] && [ -x "$VPAD" ] && [ -r /dev/uinput ] && [ -w /dev/uinput ] 
     HOME="$itmp" XDG_CONFIG_HOME="$itmp" VPAD_CONFIG= \
         "$VPAD" --config "$itmp/one.ini" >"$itmp/daemon.log" 2>&1 &
     daemon_pid=$!
-    "$PROBE" assert --name "v-pad Slot 1" --timeout 5 >/dev/null 2>&1
+    "$PROBE" assert --name "vpad Slot 1" --timeout 5 >/dev/null 2>&1
     "$FAKE_SRC" --ff --name "vpad RumbleSource" --duration 6 --press-at 99 \
         >"$itmp/fake.log" 2>&1 &
     fake_pid=$!
     sleep 1
-    "$PROBE" rumble --name "v-pad Slot 1" --strong 30000 --weak 10000 \
+    "$PROBE" rumble --name "vpad Slot 1" --strong 30000 --weak 10000 \
         --duration 300 >"$itmp/rumble.log" 2>&1
     rc=$?
     wait "$fake_pid" 2>/dev/null

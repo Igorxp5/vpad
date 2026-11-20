@@ -58,7 +58,7 @@ check "missing --config value exits 2" 2 "requires an argument" \
 check "missing --uinput-path value exits 2" 2 "requires an argument" \
     "$VPAD" --uinput-path
 check "--help exits 0" 0 "usage:" "$VPAD" --help
-check "--version exits 0" 0 "v-pad" "$VPAD" --version
+check "--version exits 0" 0 "vpad" "$VPAD" --version
 
 # --- defaults when no config exists ------------------------------------------
 # Guard: if the host has a system config, the documented last candidate wins
@@ -285,11 +285,11 @@ else
     skip "daemon without uinput access exits 1" "/dev/uinput is writable here"
 
     check "--once creates and destroys both pads" 0 \
-        "destroyed virtual pad 'v-pad Slot 2'" \
+        "destroyed virtual pad 'vpad Slot 2'" \
         "$VPAD" --once --config "$tmp/two.ini"
     out=$("$VPAD" --once --config "$tmp/two.ini" 2>&1)
-    if printf '%s' "$out" | grep -qF "created virtual pad 'v-pad Slot 1'" && \
-       printf '%s' "$out" | grep -qF "created virtual pad 'v-pad Slot 2'" && \
+    if printf '%s' "$out" | grep -qF "created virtual pad 'vpad Slot 1'" && \
+       printf '%s' "$out" | grep -qF "created virtual pad 'vpad Slot 2'" && \
        printf '%s' "$out" | grep -qF "emitted neutral state reports on 2"; then
         ok "--once reports creation, slot order and neutral baseline"
     else
@@ -305,7 +305,7 @@ else
     wait "$daemon_pid" || rc=$?
     if [ "$rc" -eq 0 ] && \
        grep -qF "shutting down" "$tmp/daemon.log" && \
-       grep -qF "destroyed virtual pad 'v-pad Slot 2'" "$tmp/daemon.log"; then
+       grep -qF "destroyed virtual pad 'vpad Slot 2'" "$tmp/daemon.log"; then
         ok "SIGTERM shuts the daemon down cleanly (exit 0)"
     else
         bad "SIGTERM shuts the daemon down cleanly (exit 0); rc=$rc log: $(cat "$tmp/daemon.log")"
@@ -382,7 +382,7 @@ else
     else
         bad "disconnect releases slot with neutral state; log: $(cat "$tmp/m2a.log")"
     fi
-    if grep -qF "'v-pad Slot 1' bound" "$tmp/m2a.log"; then
+    if grep -qF "'vpad Slot 1' bound" "$tmp/m2a.log"; then
         bad "daemon must never bind its own virtual pad"
     else
         ok "daemon never binds its own virtual pads"
@@ -463,7 +463,7 @@ else
     out=$("$VPAD" list --config "$tmp/m3.ini" --socket "$tmp/m3d.sock" \
         --input-dir /dev/input 2>&1)
     if printf '%s' "$out" | grep -qF "live pad:" && \
-       printf '%s' "$out" | grep -qF "'v-pad Slot 1' id 045e:028e (slot 1)"; then
+       printf '%s' "$out" | grep -qF "'vpad Slot 1' id 045e:028e (slot 1)"; then
         ok "list finds the live virtual pad"
     else
         bad "list finds the live virtual pad; output: $out"
@@ -523,7 +523,7 @@ else
     if ! wait_log "$tmp/m4a.log" "vpad FFSource' bound to slot 1" 20; then
         bad "FF chain needs the fake source bound; log: $(cat "$tmp/m4a.log")"
     fi
-    if "$FAKE_SRC" --send-ff "v-pad Slot 1" >"$tmp/sendff.log" 2>&1; then
+    if "$FAKE_SRC" --send-ff "vpad Slot 1" >"$tmp/sendff.log" 2>&1; then
         ok "FF uploads from an app are answered through the bridge"
     else
         bad "FF uploads from an app are answered through the bridge; out: $(cat "$tmp/sendff.log") log: $(cat "$tmp/m4a.log")"
@@ -552,9 +552,9 @@ fi
 
 # --- M1/M4 packaging: udev rules, systemd user unit, sysusers -------------------
 if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
-    if grep -qF 'ATTRS{name}=="v-pad Slot *"' "$REPO_DIR/packaging/99-vpad.rules" && \
+    if grep -qF 'ATTRS{name}=="vpad Slot *"' "$REPO_DIR/packaging/99-vpad.rules" && \
        grep -qF 'ENV{ID_INPUT_JOYSTICK}="1"' "$REPO_DIR/packaging/99-vpad.rules"; then
-        ok "packaging/99-vpad.rules classifies v-pad pads as joysticks"
+        ok "packaging/99-vpad.rules classifies vpad pads as joysticks"
     else
         bad "packaging/99-vpad.rules content unexpected"
     fi
@@ -565,7 +565,7 @@ if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/packaging/99-vpad.rules" ]; then
         bad "packaging/99-vpad.rules missing the /dev/uinput group rule"
     fi
 else
-    skip "packaging/99-vpad.rules classifies v-pad pads as joysticks" \
+    skip "packaging/99-vpad.rules classifies vpad pads as joysticks" \
         "rule file not found"
     skip "packaging/99-vpad.rules grants the vpad group access to /dev/uinput" \
         "rule file not found"

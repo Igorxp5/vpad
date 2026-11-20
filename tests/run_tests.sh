@@ -1,5 +1,5 @@
 #!/bin/sh
-# run_tests.sh - v-pad test harness entry point (invoked by `make test`).
+# run_tests.sh - vpad test harness entry point (invoked by `make test`).
 #
 # Components:
 #   1. unit tests          (build/vpad-tests)

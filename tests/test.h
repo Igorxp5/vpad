@@ -1,4 +1,4 @@
-/* test.h - minimal deterministic unit test framework for v-pad.
+/* test.h - minimal deterministic unit test framework for vpad.
  *
  * Each test case is a `static int fn(void)` returning:
  *   0   pass

@@ -13,7 +13,7 @@
 
 /* Name prefix of our own virtual pads; devices with this name are never
  * treated as physical sources (skip rule, docs/ARCHITECTURE.md §8.1). */
-#define VPAD_OWN_PAD_PREFIX "v-pad Slot "
+#define VPAD_OWN_PAD_PREFIX "vpad Slot "
 
 /* Steam Input's virtual gamepad identity (docs/RESEARCH.md §5.2). */
 #define VPAD_STEAM_VENDOR  0x28deu

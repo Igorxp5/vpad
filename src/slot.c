@@ -21,7 +21,7 @@ static void slot_build_sink_config(struct sink_config *out, uint32_t index,
     out->vendor = VPAD_ID_VENDOR;
     out->product = VPAD_ID_PRODUCT;
     out->version = (uint16_t)(VPAD_ID_VERSION_BASE + index);
-    snprintf(out->name, sizeof(out->name), "v-pad Slot %u", index + 1u);
+    snprintf(out->name, sizeof(out->name), "vpad Slot %u", index + 1u);
     snprintf(out->phys, sizeof(out->phys), "vpad/slot%u", index + 1u);
     out->device_node = device_node;
 }

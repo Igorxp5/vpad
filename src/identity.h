@@ -32,7 +32,7 @@ struct vpad_identity_ref {
     uint16_t product;
 };
 
-/* What v-pad knows about a live device from an evdev probe. String fields
+/* What vpad knows about a live device from an evdev probe. String fields
  * may be NULL or empty when the identity source is absent. */
 struct vpad_device_info {
     const char *name;

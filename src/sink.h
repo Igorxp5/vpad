@@ -13,7 +13,7 @@ struct sink_config {
     uint16_t vendor;                   /* 0x045e */
     uint16_t product;                  /* 0x028e, never offset */
     uint16_t version;                  /* 0x0114 + slot index */
-    char name[64];                     /* "v-pad Slot N" */
+    char name[64];                     /* "vpad Slot N" */
     char phys[64];                     /* "vpad/slotN" */
     const char *device_node;           /* backend node override, e.g.
                                         * /dev/uinput; NULL = backend default */

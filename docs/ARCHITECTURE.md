@@ -1,8 +1,8 @@
-# v-pad Architecture
+# vpad Architecture
 
 ## 1. Summary
 
-v-pad is a userspace C daemon that exposes persistent virtual Xbox 360 gamepads
+vpad is a userspace C daemon that exposes persistent virtual Xbox 360 gamepads
 through Linux `uinput`. Physical controllers are read through evdev, normalized
 and mapped, then forwarded to a virtual pad in a stable slot. Virtual pads exist
 even when no physical controller is connected and report a neutral state until a
@@ -523,7 +523,7 @@ Pinned down while implementing M0-M3 (`src/config.c`, `src/identity.c`,
 - CLI exit codes: `0` success, `1` runtime or configuration failure,
   `2` usage error.
 - Explicit vs. implicit sources: both `--config` and `VPAD_CONFIG` are
-  explicit. If an explicit file cannot be opened, v-pad exits `1` with a
+  explicit. If an explicit file cannot be opened, vpad exits `1` with a
   message naming the file. Implicit candidates (`$XDG_CONFIG_HOME`,
   `$HOME/.config`, `/etc`) are skipped silently when absent; if none exists,
   built-in defaults apply and an informational notice is logged.
@@ -623,8 +623,8 @@ Wire format v1 (line-oriented text, LF line endings):
 
   ```text
   vpad-status 1 slots=2
-  slot=1 pad="v-pad Slot 1" id=045e:028e version=0114 phys="vpad/slot1" bound="Xbox Gamepad" profile="xbox360" key="vidpid:045e:028e"
-  slot=2 pad="v-pad Slot 2" id=045e:028e version=0115 phys="vpad/slot2" bound=none profile=none key=none
+  slot=1 pad="vpad Slot 1" id=045e:028e version=0114 phys="vpad/slot1" bound="Xbox Gamepad" profile="xbox360" key="vidpid:045e:028e"
+  slot=2 pad="vpad Slot 2" id=045e:028e version=0115 phys="vpad/slot2" bound=none profile=none key=none
   ```
 
 - Field order is fixed, as above. `id` and `version` are lowercase
@@ -661,7 +661,7 @@ id.bustype = BUS_USB;
 id.vendor  = 0x045e;
 id.product = 0x028e;
 id.version = 0x0114 + slot_index;
-snprintf(name, "v-pad Slot %zu", slot_index + 1);
+snprintf(name, "vpad Slot %zu", slot_index + 1);
 UI_SET_PHYS("vpad/slotN");
 ```
 
@@ -734,7 +734,7 @@ Pinned down while implementing M1 (`src/sink_uinput.c`, `src/slot.c`,
   and `--uinput-path <node>` (override `/dev/uinput`; lets tests inject
   open/ioctl failures deterministically).
 - udev fallback: `packaging/99-vpad.rules` sets `ID_INPUT_JOYSTICK=1`
-  for `ATTRS{name}=="v-pad Slot *"`; shipped since M1, installed by
+  for `ATTRS{name}=="vpad Slot *"`; shipped since M1, installed by
   `make install` from M4 (§10.1).
 - Tests locate the created `/dev/input/eventN` node by scanning
   `/dev/input` and matching `EVIOCGNAME`, because udev creates and
@@ -867,7 +867,7 @@ Implemented in M4; the pinned behavior is §5.5. Requirements:
 - Enumerate joystick-class evdev devices.
 - Read `EVIOCGNAME`, `EVIOCGID`, `EVIOCGPHYS`, `EVIOCGUNIQ`, and capabilities.
 - Skip:
-  - the daemon's own `v-pad Slot *` devices;
+  - the daemon's own `vpad Slot *` devices;
   - Steam virtual pads (`28de:11ff`);
   - non-joystick devices.
 - Build composite identity and match a profile.
@@ -909,7 +909,7 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   a device qualifies when it has `EV_KEY` and any gamepad button code in
   `BTN_JOYSTICK..BTN_THUMBR` (0x120..0x13c), or as a fallback `ABS_X` +
   `ABS_Y` plus one of `BTN_SELECT`/`BTN_START`/`BTN_MODE`. Skip rules:
-  name prefix `v-pad Slot ` (own pads) and vendor:product `28de:11ff`
+  name prefix `vpad Slot ` (own pads) and vendor:product `28de:11ff`
   (Steam virtual pad).
 - `EVIOCGRAB` failure behavior is `[general] grab_failed`:
   `skip` (default) closes the fd and reports the error; `continue` keeps
@@ -933,7 +933,7 @@ Pinned down while implementing M2 (`src/source_evdev.c`, `src/hotplug.c`,
   profile (identity mapping of standard Xbox-like codes with clamping);
   `mapping_profile_load` returned `-ENOSYS` until M3 implemented it
   (§8.6).
-- Hotplug backend: a udev monitor (input subsystem filter) when v-pad is
+- Hotplug backend: a udev monitor (input subsystem filter) when vpad is
   built with libudev (`VPAD_HAVE_UDEV`, set by the Makefile via
   pkg-config); otherwise an inotify watch of `/dev/input`
   (`IN_CREATE|IN_DELETE|IN_MOVED_TO|IN_MOVED_FROM`, filtered to
@@ -991,8 +991,8 @@ Pinned down while implementing M3 (`src/identity.c`, `src/config.c`,
   representative). Non-evdev nodes are reported and skipped; exit `0`,
   except `1` when the directory itself cannot be opened.
 - `vpad list [--config F] [--input-dir DIR] [--socket PATH]` prints the
-  effective config (as `--check-config`) plus a scan for live v-pad pads:
-  nodes whose name starts with `v-pad Slot ` and whose `EVIOCGID`
+  effective config (as `--check-config`) plus a scan for live vpad pads:
+  nodes whose name starts with `vpad Slot ` and whose `EVIOCGID`
   version is `0x0114 + (slot-1)` (§5.1). It then queries the daemon's
   query socket (§4.6): when reachable it prints the live
   source-to-slot bindings (pad identity, bound unit name, canonical key
@@ -1032,7 +1032,7 @@ The daemon must exit cleanly on SIGINT/SIGTERM and destroy all virtual devices.
 
 ```udev
 KERNEL=="uinput", GROUP="vpad", MODE="0660"
-SUBSYSTEM=="input", ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
+SUBSYSTEM=="input", ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 ```
 
 - The first grants the `vpad` group read-write access to `/dev/uinput`
@@ -1073,7 +1073,7 @@ those paths (covered by the CLI test suite round trip).
 
 ## 11. Steam integration
 
-v-pad does not implement a Steam backend. It exposes standard Xbox 360 evdev
+vpad does not implement a Steam backend. It exposes standard Xbox 360 evdev
 pads, which Steam and Proton already consume.
 
 Operational requirements:
@@ -1163,10 +1163,10 @@ releases controls on a schedule and destroys the device again. The CLI
 suite (gated on a writable `/dev/uinput` plus the tool) verifies
 hotplug-add → classification → first-free bind, disconnect → slot
 release with neutral emit, that the daemon never binds its own
-`v-pad Slot *` pads, and both `grab_failed` behaviors by running two
+`vpad Slot *` pads, and both `grab_failed` behaviors by running two
 daemons against one grabbed fake source. The probe suite adds a
 daemon↔probe test: the fake source drives the virtual pad and
-`watch --name "v-pad Slot 1" --expect-changes N` asserts SDL sees the
+`watch --name "vpad Slot 1" --expect-changes N` asserts SDL sees the
 forwarded button/axis changes.
 
 Since M3 the CLI suite also covers the read-only subcommands without any
@@ -1177,7 +1177,7 @@ pipeline: a config with a `match`ing profile and a `[device]` override
 shows `bound to slot 1 (profile 'X': device section override)` in the
 daemon log, an unmatched device falls back to built-in `generic`, and
 `discover`/`list` against `/dev/input` report the live fake source's
-identity key and chosen profile and the daemon's live `v-pad Slot 1`
+identity key and chosen profile and the daemon's live `vpad Slot 1`
 pad respectively. The gated block also covers the query socket: the
 daemon reclaims a stale socket file placed at its `--socket` path,
 `vpad list --socket` prints the live binding table over the running
@@ -1239,7 +1239,7 @@ Since M4, `rumble` is implemented: it opens the target joystick (by
 `--name` or `--index` in joystick enumeration order), calls
 `SDL_RumbleJoystick` with `--strong`/`--weak` (0xffff scale, validated
 before SDL init) for `--duration` milliseconds (default 500) and exits
-`1` when SDL rejects the effect. Against a v-pad this exercises the
+`1` when SDL rejects the effect. Against a vpad this exercises the
 daemon's FF bridge through SDL's evdev FF backend: an unanswered upload
 would block SDL until the kernel's 30 s timeout.
 
@@ -1256,7 +1256,7 @@ would block SDL until the kernel's 30 s timeout.
 ### 12.4 `vpad doctor` environment health check (M4)
 
 `vpad doctor [--config F] [--input-dir DIR] [--uinput-path NODE]` is a
-read-only check of everything that commonly breaks v-pad:
+read-only check of everything that commonly breaks vpad:
 
 - the uinput node exists and is openable read-write (the FF bridge
   needs to read control events back, RESEARCH §6.3); missing → load

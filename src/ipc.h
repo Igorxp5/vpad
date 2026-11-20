@@ -32,7 +32,7 @@ enum vpad_ipc_cmd {
 /* One slot row of the daemon status snapshot (§4.6). */
 struct vpad_status_slot {
     uint32_t index;                    /* 1-based slot number */
-    char pad_name[64];                 /* "v-pad Slot N" (§5.1) */
+    char pad_name[64];                 /* "vpad Slot N" (§5.1) */
     uint16_t vendor;                   /* 0x045e */
     uint16_t product;                  /* 0x028e */
     uint16_t version;                  /* 0x0114 + (index - 1) */

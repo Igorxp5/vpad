@@ -172,12 +172,12 @@ static int test_source_classification(void)
 
     /* Own pads and Steam virtual pads are never candidates. */
     memset(&p, 0, sizeof(p));
-    snprintf(p.name, sizeof(p.name), "v-pad Slot 2");
+    snprintf(p.name, sizeof(p.name), "vpad Slot 2");
     p.has_ev_key = true;
     set_bit(p.key_bits, BTN_SOUTH);
     EXPECT(source_evdev_is_own_pad(p.name));
-    EXPECT(!source_evdev_is_own_pad("v-pad FakeSource Test"));
-    EXPECT(!source_evdev_is_own_pad("Some v-pad Slot 1"));
+    EXPECT(!source_evdev_is_own_pad("vpad FakeSource Test"));
+    EXPECT(!source_evdev_is_own_pad("Some vpad Slot 1"));
     EXPECT(!source_evdev_is_candidate(&p));
 
     memset(&p, 0, sizeof(p));

@@ -118,8 +118,8 @@ static int test_slot_create_in_order(void)
     }
 
     /* Identity per docs/ARCHITECTURE.md §5.1. */
-    static const char *want_names[] = { "v-pad Slot 1", "v-pad Slot 2",
-                                        "v-pad Slot 3" };
+    static const char *want_names[] = { "vpad Slot 1", "vpad Slot 2",
+                                        "vpad Slot 3" };
     static const char *want_phys[] = { "vpad/slot1", "vpad/slot2",
                                        "vpad/slot3" };
     for (unsigned i = 0; i < 3u; i++) {

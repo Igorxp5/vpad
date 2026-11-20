@@ -1,4 +1,4 @@
-# v-pad
+# vpad
 
 Userspace Linux daemon that exposes persistent virtual Xbox 360 gamepads
 through `uinput`, so games and emulators (Cemu, PCSX2, Steam) always see a
@@ -60,7 +60,7 @@ systemctl --user enable --now vpad.service
 virtual pads (`28de:11ff`, which would duplicate events) and config
 sanity; it exits 0 when nothing is wrong and 1 when problems were found.
 
-The daemon creates `v-pad Slot N` pads (`045e:028e`, version `0x0114 +
+The daemon creates `vpad Slot N` pads (`045e:028e`, version `0x0114 +
 slot`) with the full Xbox 360 capability set and exits cleanly on
 SIGINT/SIGTERM. Force feedback uploaded by games on the virtual pads is
 answered immediately and translated to the bound controller, degrading

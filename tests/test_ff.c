@@ -427,7 +427,7 @@ static int test_ff_play_stop_forwarding(void)
 
 /* --- gated integration test (real uinput round trip) ---------------------------- */
 
-#define FFTEST_NAME "v-pad FFUnitTest Tmp"
+#define FFTEST_NAME "vpad FFUnitTest Tmp"
 #define FFTEST_PHYS "vpad/ffunittest-tmp"
 #define FFTEST_VERSION 0x7716u
 

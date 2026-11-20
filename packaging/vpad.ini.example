@@ -1,4 +1,4 @@
-# v-pad example configuration.
+# vpad example configuration.
 #
 # Install to ~/.config/vpad/vpad.ini (user service) or /etc/vpad/vpad.ini
 # (system service), or point VPAD_CONFIG at a file of your choice.

@@ -1,4 +1,4 @@
-# v-pad systemd user service (M4 packaging).
+# vpad systemd user service (M4 packaging).
 #
 # Runs the daemon inside the user's session so it can create uinput pads
 # (group access via the udev rule) without root. Install through
@@ -10,8 +10,8 @@
 # recreated on every start and released cleanly on stop.
 
 [Unit]
-Description=v-pad virtual gamepad slots daemon
-Documentation=https://github.com/igorxp5/v-pad
+Description=vpad virtual gamepad slots daemon
+Documentation=https://github.com/igorxp5/vpad
 After=graphical-session.target
 PartOf=graphical-session.target
 

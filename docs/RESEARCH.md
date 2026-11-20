@@ -1,4 +1,4 @@
-# v-pad Research
+# vpad Research
 
 This document records the research that drives the project. It is the preferred
 source of truth for Linux input behavior, Cemu, PCSX2, Steam, udev, uinput and
@@ -117,7 +117,7 @@ Reference:
 - <https://cemu.cfw.guide/controller-configuration>
 - <https://wiki.cemu.info/wiki/Motion_controls>
 
-### 3.4 Implications for v-pad
+### 3.4 Implications for vpad
 
 - Emulate a standard Xbox 360 pad so SDL has a mapping.
 - Use a unique name and version per slot so each virtual pad has a unique SDL
@@ -180,13 +180,13 @@ Input's emulated controller is provided by a driver/virtual device.
 
 ### 5.3 Double virtualization
 
-If v-pad presents an Xbox 360 controller and Steam Input is enabled for Xbox
+If vpad presents an Xbox 360 controller and Steam Input is enabled for Xbox
 controllers, Steam may create a *second* virtual Xbox 360 pad from it. Legacy
 games may see both devices, which can cause:
 
 - double input;
 - the wrong device taking XInput slot 0;
-- Cemu/PCSX2 listing both `v-pad Slot N` and `Steam Virtual Gamepad`;
+- Cemu/PCSX2 listing both `vpad Slot N` and `Steam Virtual Gamepad`;
 - Steam desktop keyboard/mouse emulation outside a game.
 
 This is not a defect that the daemon can fix by itself. It is a Steam
@@ -196,11 +196,11 @@ configuration choice.
 
 | Use case | Setting | Outcome |
 | --- | --- | --- |
-| Cemu/PCSX2 outside Steam | Disable Steam Input for Xbox controllers, or disable per-game | Only the v-pad is visible |
-| Non-Steam game added to Steam | Per-game "Disable Steam Input" | v-pad passes through |
-| Steam legacy/XInput game | Per-game "Disable Steam Input" | v-pad is the Xbox 360 pad |
+| Cemu/PCSX2 outside Steam | Disable Steam Input for Xbox controllers, or disable per-game | Only the vpad is visible |
+| Non-Steam game added to Steam | Per-game "Disable Steam Input" | vpad passes through |
+| Steam legacy/XInput game | Per-game "Disable Steam Input" | vpad is the Xbox 360 pad |
 | Steam Input API-only game | Per-game "Enable Steam Input" | Steam creates its virtual controller; the game reads actions |
-| User wants Steam remapping | Enable Steam Input and use the Gamepad desktop template | Two pads exist; select the v-pad in emulators |
+| User wants Steam remapping | Enable Steam Input and use the Gamepad desktop template | Two pads exist; select the vpad in emulators |
 
 Additional recommendation: set Steam's Desktop Layout to the **Gamepad**
 template, or disable the desktop configuration, so Steam does not send
@@ -255,7 +255,7 @@ virtual pads because of the name CRC and/or version.
 - `vendor = 0x045e`
 - `product = 0x028e`
 - `version = 0x0114 + slot_index`
-- `name = "v-pad Slot N"`
+- `name = "vpad Slot N"`
 - `phys = "vpad/slotN"`
 
 Do **not** offset the product ID unless a custom SDL mapping database is shipped;
@@ -270,7 +270,7 @@ their evdev capabilities, but some udev versions require a rule:
 
 ```udev
 SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}!="1", \
-  ATTRS{name}=="v-pad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
+  ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
 ```
 
 Reference:
@@ -291,7 +291,7 @@ kernel uinput documentation and the host checks noted below.
   example and `fftest` use `O_WRONLY`) is true only because those tools
   never read the fd.
 - Host check (2026-11-20, Fedora): the node is `crw------- root root`,
-  unprivileged open fails with `EACCES`; v-pad must then log a fatal,
+  unprivileged open fails with `EACCES`; vpad must then log a fatal,
   actionable error naming the node and exit non-zero.
 - Host check: setup ioctls issued against a non-uinput node (e.g.
   `/dev/null`) fail with `ENOTTY` ("Inappropriate ioctl for device").
@@ -332,7 +332,7 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
   monotonic clock; treat failure as non-fatal (debug), since the fd may
   not support it and the timestamp is not used for forwarding decisions.
 - `EVIOCGRAB` is one-owner-per-device: a second grab from another
-  process (or another v-pad instance) fails with `EBUSY`. Closing the
+  process (or another vpad instance) fails with `EBUSY`. Closing the
   fd releases the grab implicitly; there is no separate release ioctl.
   A grabbed device remains openable and readable by others if the
   owner did not grab them first, so `grab_failed = continue` only
@@ -350,7 +350,7 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
 - Joystick classification: udev's `input_id` keys `ID_INPUT_JOYSTICK`
   off capability bits, notably the gamepad button range
   `BTN_JOYSTICK..BTN_THUMBR` (0x120..0x13c, covering `BTN_SOUTH` and
-  friends) and the X/Y axes plus start/select-style buttons. v-pad's
+  friends) and the X/Y axes plus start/select-style buttons. vpad's
   pure classification rule in `source_evdev_has_joystick_bits` mirrors
   this so it works without libudev.
   Reference: systemd `src/udev/udev-builtin-input_id.c`.
@@ -370,7 +370,7 @@ Used by `src/source_evdev.c` and `src/hotplug.c`. Sources:
   a keyboard key with an axis. The mapping lookup key is
   `(event type, code)`.
 - Steam's virtual gamepad identity (`28de:11ff`) is from §5.2; own pads
-  are recognized by the `v-pad Slot ` name prefix from §6.2.
+  are recognized by the `vpad Slot ` name prefix from §6.2.
 
 ### 6.5 Identity and symbolic code name facts (M3)
 
@@ -427,7 +427,7 @@ machine (kernel 7.3.3, tmpfs under `/tmp`), 2026-11-20:
   different inode/mode (tmpfs/sandbox aliasing). `chmod()` on the path
   is consistent and is also the inode `connect()` permission checks
   use, so the daemon restricts the socket with `chmod(path, 0600)`.
-- `sun_path` holds 108 bytes including the NUL, so v-pad rejects
+- `sun_path` holds 108 bytes including the NUL, so vpad rejects
   socket paths longer than 107 characters at config parse time and in
   the runtime helpers (`-ENAMETOOLONG`). Abstract-namespace sockets are
   not used: the on-disk path is what `vpad list --socket` consumes and
@@ -622,7 +622,7 @@ SDL3 (3.2 API):
   ms)` (and `SDL_StopRumble`) work on joystick handles; SDL3 has no
   separate haptic init flag. Queued effects are applied during device
   updates (`SDL_UpdateJoysticks()`). The Linux backend uploads
-  `FF_RUMBLE` through evdev `EVIOCSFF`, so SDL rumble on a v-pad goes
+  `FF_RUMBLE` through evdev `EVIOCSFF`, so SDL rumble on a vpad goes
   through the daemon's FF bridge.
 
 M4 status: implemented (`src/ff.c`, `src/sink_uinput.c`,

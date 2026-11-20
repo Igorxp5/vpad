@@ -1,4 +1,4 @@
-# v-pad system group (M4 packaging), consumed by systemd-sysusers.
+# vpad system group (M4 packaging), consumed by systemd-sysusers.
 # Installed as $PREFIX/lib/sysusers.d/vpad.conf by `make install`.
 # The 'vpad' group owns /dev/uinput (mode 0660) through
 # packaging/99-vpad.rules; daemon users must be members of it.

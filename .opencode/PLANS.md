@@ -1,4 +1,4 @@
-# v-pad Milestones
+# vpad Milestones
 
 This file is the project roadmap. Read `docs/ARCHITECTURE.md` for the design and
 `docs/RESEARCH.md` for the evidence behind it. Update this file whenever a
@@ -66,7 +66,7 @@ Status: **complete** (2026-11-20).
 Goal: a persistent Xbox 360 pad visible to the system.
 
 - `sink_uinput` creates one pad:
-  `045e:028e`, version `0x0114 + slot`, name `v-pad Slot N`,
+  `045e:028e`, version `0x0114 + slot`, name `vpad Slot N`,
   phys `vpad/slotN`.
 - Full button/axis/hat capability set and `UI_ABS_SETUP`.
 - `EV_FF`/`FF_RUMBLE` capability advertised (bridging comes in M4).
@@ -77,7 +77,7 @@ Goal: a persistent Xbox 360 pad visible to the system.
 Tests:
 
 - success: device exists, identity and capabilities match via evdev ioctls;
-  `vpad-sdl3-probe assert --count 1 --name "v-pad Slot 1" --vid 0x045e
+  `vpad-sdl3-probe assert --count 1 --name "vpad Slot 1" --vid 0x045e
   --pid 0x028e --version 0x0114 --xbox-mapping` passes.
 - error: missing `/dev/uinput` or permission denied produces a clear fatal
   error and non-zero exit; partial creation cleans up already-created pads;
@@ -94,7 +94,7 @@ Goal: physical input drives the virtual pad, with hotplug and neutral output.
 
 - Enumerate joystick-class evdev devices.
 - Read `EVIOCGNAME`, `EVIOCGID`, `EVIOCGPHYS`, `EVIOCGUNIQ`, capabilities.
-- Skip own `v-pad Slot *` devices and Steam virtual pads (`28de:11ff`).
+- Skip own `vpad Slot *` devices and Steam virtual pads (`28de:11ff`).
 - Open `O_RDWR | O_NONBLOCK`, set `EVIOCSCLOCKID(CLOCK_MONOTONIC)`.
 - `EVIOCGRAB`; configurable fallback when grab fails (default: skip + warn).
 - Forward events through a default profile with one `SYN_REPORT` per batch.
@@ -216,7 +216,7 @@ DSU/`uhid` protocol encoders.
   only from M3; CLI exit codes 0/1/2.
 - 2026-11-20 — **M1 complete.** Delivered: `sink_uinput` creates Xbox 360
   pads through `/dev/uinput` (`BUS_USB`, `045e:028e`, version `0x0114 +
-  slot`, name `v-pad Slot N`, phys `vpad/slotN`; 11 buttons, 8 axes with
+  slot`, name `vpad Slot N`, phys `vpad/slotN`; 11 buttons, 8 axes with
   `UI_ABS_SETUP` metadata, hat −1..1; `EV_FF` + `FF_RUMBLE` advertised
   with `ff_effects_max = 16`; uploads consumed only from M4); slot
   manager owns the pads (`slot_manager_init_backend()` doubles as the
@@ -246,7 +246,7 @@ DSU/`uhid` protocol encoders.
   with the new `[general] grab_failed = skip|continue` policy default
   `skip`, identity/capability probing via `EVIOCGNAME`/`EVIOCGID`/
   `EVIOCGPHYS`/`EVIOCGUNIQ`/`EVIOCGBIT`, pure capability-bitmap
-  classification skipping own pads by `v-pad Slot ` name prefix and
+  classification skipping own pads by `vpad Slot ` name prefix and
   Steam pads by `28de:11ff`, batched heap-free reads over a fixed
   64-event buffer, `SYN_DROPPED` resync through `EVIOCGKEY`/`EVIOCGABS`
   with warn-and-keep on ioctl failure, EOF/`ENODEV` → source gone);
@@ -308,7 +308,7 @@ DSU/`uhid` protocol encoders.
   subcommands `vpad discover` (read-only `O_RDONLY` probe per node:
   identity fields, canonical key, matching device section, candidate
   status + exclusion reason, chosen profile; exit 1 only on unreadable
-  dir) and `vpad list` (effective config + live `v-pad Slot N` pad scan
+  dir) and `vpad list` (effective config + live `vpad Slot N` pad scan
   by name/version, explicit note that live bindings need daemon IPC —
   deferred); `--input-dir DIR` seam for both. New/updated tests:
   identity parse/glob/match/canonical + errors; config profile/device

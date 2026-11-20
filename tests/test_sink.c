@@ -14,7 +14,7 @@
 
 #include <linux/input.h>
 
-#define TEST_PAD_NAME "v-pad UnitTest Tmp"
+#define TEST_PAD_NAME "vpad UnitTest Tmp"
 #define TEST_PAD_PHYS "vpad/unittest-tmp"
 #define TEST_PAD_VERSION 0x7714u
 
@@ -30,7 +30,7 @@ static int test_sink_uinput_init(void)
     EXPECT_EQ_INT(sink_uinput_init(NULL), -EINVAL);
 
     struct sink_config cfg = {
-        0x045e, 0x028e, 0x0114, "v-pad Slot 1", "vpad/slot1", NULL
+        0x045e, 0x028e, 0x0114, "vpad Slot 1", "vpad/slot1", NULL
     };
     EXPECT_EQ_INT(sink_create(NULL, &cfg), -EINVAL);
     struct sink broken;

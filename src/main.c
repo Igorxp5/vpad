@@ -1,4 +1,4 @@
-/* main.c - v-pad command line entry point, signal handling and lifecycle.
+/* main.c - vpad command line entry point, signal handling and lifecycle.
  *
  * M2 runtime: creates the configured virtual pads, emits the neutral
  * startup state, scans /dev/input for physical joystick sources, binds
@@ -110,7 +110,7 @@ static void usage(FILE *out, const char *prog)
             "                      each device's identity, candidate status\n"
             "                      and the mapping profile that would be\n"
             "                      chosen (read-only, never opens writes)\n"
-            "  list                show configured slots, the v-pad\n"
+            "  list                show configured slots, the vpad\n"
             "                      virtual pads currently present and, when\n"
             "                      the daemon's query socket is reachable,\n"
             "                      the live source-to-slot bindings\n"
@@ -409,7 +409,7 @@ static void build_status_snapshot(const struct daemon_ctx *ctx,
     for (uint32_t i = 0; i < ctx->slots.n_slots && i < VPAD_MAX_SLOTS; i++) {
         struct vpad_status_slot *s = &out->slots[i];
         s->index = i + 1u;
-        snprintf(s->pad_name, sizeof(s->pad_name), "v-pad Slot %u", i + 1u);
+        snprintf(s->pad_name, sizeof(s->pad_name), "vpad Slot %u", i + 1u);
         snprintf(s->pad_phys, sizeof(s->pad_phys), "vpad/slot%u", i + 1u);
         s->vendor = VPAD_PAD_VENDOR;
         s->product = VPAD_PAD_PRODUCT;
@@ -607,7 +607,7 @@ loop_done:
 static const char *probe_exclusion_reason(const struct evdev_probe *probe)
 {
     if (source_evdev_is_own_pad(probe->name)) {
-        return "own v-pad virtual pad";
+        return "own vpad virtual pad";
     }
     if (source_evdev_is_steam_pad(probe)) {
         return "Steam Input virtual pad";
@@ -837,7 +837,7 @@ static int cmd_list(const struct vpad_config *cfg, const char *dir,
         closedir(d);
     }
     if (pads == 0u) {
-        printf("live pads: none (is the v-pad daemon running?)\n");
+        printf("live pads: none (is the vpad daemon running?)\n");
     }
     fputc('\n', stdout);
     print_live_bindings(cfg, sock_override);
@@ -954,7 +954,7 @@ static int cmd_doctor(const struct vpad_config *cfg, const char *dir,
                                  "for this user: add this user to the "
                                  "'input' group", unreadable, dir);
         }
-        doctor_info(&rep, "%u physical joystick source(s), %u v-pad virtual "
+        doctor_info(&rep, "%u physical joystick source(s), %u vpad virtual "
                           "pad(s) visible in '%s'", candidates, own_pads,
                     dir);
     }
@@ -1045,7 +1045,7 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
             ctx->hotplug_active = true;
         }
 
-        log_info("v-pad running with %u virtual pad(s); "
+        log_info("vpad running with %u virtual pad(s); "
                  "waiting for SIGINT/SIGTERM", ctx->slots.n_slots);
         exit_code = run_event_loop(ctx);
 
@@ -1110,7 +1110,7 @@ int main(int argc, char **argv)
             usage(stdout, prog);
             return 0;
         } else if (strcmp(arg, "--version") == 0 || strcmp(arg, "-V") == 0) {
-            printf("v-pad %s\n", VPAD_VERSION);
+            printf("vpad %s\n", VPAD_VERSION);
             return 0;
         } else if (arg[0] == '-') {
             fprintf(stderr, "vpad: unknown option '%s'\n", arg);

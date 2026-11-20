@@ -1,4 +1,4 @@
-# v-pad build system. GNU make only. C17, no C++.
+# vpad build system. GNU make only. C17, no C++.
 #
 # Toolchain: GCC major version 16 (see the guard below). Override with
 # `make CC=/path/to/gcc-16`.
@@ -61,10 +61,10 @@ CC_GNUC   := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null | \
 CC_CLANG  := $(findstring __clang__,$(CC_MACROS))
 ifneq ($(CC_GNUC),16)
 $(error Toolchain guard: compiler '$(CC)' does not report GCC major version \
-16 (found __GNUC__='$(CC_GNUC)'; the compiler may be missing). v-pad \
+16 (found __GNUC__='$(CC_GNUC)'; the compiler may be missing). vpad \
 requires GCC 16; install it or build with e.g. 'make CC=gcc-16'.)
 else ifneq ($(CC_CLANG),)
-$(error Toolchain guard: compiler '$(CC)' defines __clang__. v-pad requires \
+$(error Toolchain guard: compiler '$(CC)' defines __clang__. vpad requires \
 GCC major version 16, not clang. Build with e.g. 'make CC=gcc-16'.)
 endif
 endif
