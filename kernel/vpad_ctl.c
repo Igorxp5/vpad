@@ -355,6 +355,7 @@ static int handle_create(struct vpad_ctl_file *f, struct file *filp,
     struct vpad_ctl_dev *dev;
     struct vpad_ctl_create_result res;
     struct vpad_ctl_ff_link *link;
+    u32 reused = 0;
     int ret;
 
     ret = create_record_validate(cr);
@@ -395,7 +396,7 @@ static int handle_create(struct vpad_ctl_file *f, struct file *filp,
             synchronize_rcu();
         }
         ret = 0;
-        res.reused = 1;
+        reused = 1;
         pr_info(DRV_NAME ": slot %u pad '%s' re-adopted (kept alive across "
                 "daemon restarts)\n", cr->slot, dev->idev->name);
         mutex_unlock(&dev_list_lock);
@@ -549,19 +550,20 @@ static int handle_create(struct vpad_ctl_file *f, struct file *filp,
     mutex_unlock(&dev_list_lock);
 
     ret = 0;
-    res.reused = 0;
+    reused = 0;
     pr_info(DRV_NAME ": created persistent pad '%s' (slot %u, vendor 0x%04x "
             "product 0x%04x version 0x%04x)\n", (const char *)cr->name,
             cr->slot, cr->vendor, cr->product, cr->version);
 
 reply:
+    /* Clear the whole record first, then set every field: assigning to
+     * res before this point (as an earlier revision did) is silently
+     * undone by the memset. */
     memset(&res, 0, sizeof(res));
     res.type = VPAD_CTL_REC_CREATE_RESULT;
     res.slot = cr->slot;
     res.result = (__s32)ret;
-    /* res.reused was set on success paths before jumping here. */
-    if (ret)
-        res.reused = 0;
+    res.reused = ret ? 0 : reused;
     vpad_ctl_queue_put(f, &res);
     return 0;
 }

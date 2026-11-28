@@ -579,6 +579,13 @@ host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
   `D` state inside `write()` — unrecoverable, module unload impossible,
   reboot required (host-verified 2026-11-28). Every list member of a
   zero-allocated struct needs an explicit `INIT_LIST_HEAD()`.
+- A shared reply struct assembled with `memset(&res, 0, sizeof(res))` at
+  a common `goto` label silently discards fields assigned on the paths
+  that jump there: the module's `CREATE_RESULT.reused = 1` was set
+  before `goto reply`, the memset zeroed it, and the daemon therefore
+  logged a kernel-side re-adoption as a fresh creation
+  (host-verified 2026-11-28; fixed by carrying the value in a local and
+  setting it after the memset).
 - Holding a mutex across `input_event()` is safe (ordinary driver
   practice) and is what keeps a concurrent DESTROY from freeing the
   device under an in-flight EMIT.
