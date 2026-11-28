@@ -1743,20 +1743,43 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                 }
                 const char *sym = mapping_code_name(press.ev_type,
                                                     press.code);
-                int rrc = wizard_record(&wiz, press.ev_type, press.code);
+                enum vpad_control_id cur = wizard_current(&wiz);
+                char disp[48];
+                if (sym == NULL) {
+                    snprintf(disp, sizeof(disp), "that code");
+                } else if (press.ev_type == EV_ABS &&
+                           wizard_axis_polarity_used(cur)) {
+                    /* Name the direction so the collision message is
+                     * unambiguous for a hat axis (config token spelling:
+                     * ":-1"/":1"). */
+                    snprintf(disp, sizeof(disp), "%s:%d", sym,
+                             (int)press.polarity);
+                } else {
+                    snprintf(disp, sizeof(disp), "%s", sym);
+                }
+                int rrc = wizard_record(&wiz, press.ev_type, press.code,
+                                        press.polarity);
                 if (rrc == -EEXIST) {
                     printf("     '%s' is already mapped to another "
-                           "control: press a different one\n",
-                           (sym != NULL) ? sym : "that code");
+                           "control: press a different one\n", disp);
+                    continue;
+                }
+                if (rrc == -EINVAL) {
+                    if (cur >= VCTRL_DPAD_UP && cur <= VCTRL_DPAD_RIGHT) {
+                        printf("     '%s' is the opposite direction: press "
+                               "%s\n", disp, wizard_control_label(cur));
+                    } else {
+                        printf("     '%s' cannot be mapped here: press a "
+                               "different one\n", disp);
+                    }
                     continue;
                 }
                 if (rrc != 0) {
                     printf("     '%s' cannot be mapped here: press a "
-                           "different one\n",
-                           (sym != NULL) ? sym : "that code");
+                           "different one\n", disp);
                     continue;
                 }
-                printf("     -> %s\n", (sym != NULL) ? sym : "recorded");
+                printf("     -> %s\n", disp);
                 settled = true;
             }
         }

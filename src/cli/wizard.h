@@ -16,6 +16,8 @@
 struct wiz_press {
     uint8_t ev_type;                   /* EV_KEY or EV_ABS */
     uint16_t code;
+    int8_t  polarity;                  /* sign of the triggering value for
+                                        * EV_ABS (-1 or +1); 0 for EV_KEY */
 };
 
 struct vpad_wizard {
@@ -41,6 +43,11 @@ const char *wizard_control_label(enum vpad_control_id ctrl);
  * done). */
 enum vpad_control_id wizard_current(const struct vpad_wizard *w);
 
+/* True when an axis-sourced press on this control carries a polarity token
+ * in the generated profile (an axis-sourced hat or plain button). Sticks,
+ * analog triggers and digital trigger buttons do not. */
+bool wizard_axis_polarity_used(enum vpad_control_id ctrl);
+
 /* Advance past the current control without a mapping. Returns 0 or
  * -ENOBUFS when done. */
 int wizard_skip(struct vpad_wizard *w);
@@ -50,11 +57,16 @@ int wizard_skip(struct vpad_wizard *w);
  * already at the first control (nothing changes). */
 int wizard_back(struct vpad_wizard *w);
 
-/* Record a press for the current control. The code must have a symbolic
- * evdev name and must not already be mapped to another control. Returns
- * 0, -EEXIST on a duplicate-code collision, -EINVAL for an unnamed code
- * or -ENOBUFS when done. */
-int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code);
+/* Record a press for the current control. `polarity` is the sign of the
+ * triggering value for an EV_ABS source (-1 or +1) and 0 for EV_KEY. The
+ * code must have a symbolic evdev name, the code+direction must not
+ * already be mapped to another control, and (for an axis-sourced d-pad
+ * control) the sign must match the direction the control asks for.
+ * Returns 0, -EEXIST on a duplicate (ev_type, code, polarity) collision,
+ * -EINVAL for an unnamed code or a polarity the control cannot accept, or
+ * -ENOBUFS when done. */
+int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code,
+                  int8_t polarity);
 
 /* Rendered `[profile:...]` body: line 0 is the match line, then one
  * `key = CODE` line per recorded control. */

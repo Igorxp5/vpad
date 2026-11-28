@@ -104,6 +104,50 @@ static bool wiz_mapped(const struct vpad_wizard *w, size_t c)
     return c < w->index && !w->skipped[c];
 }
 
+/* Control classes and the axis-sourced d-pad direction, mirroring the
+ * config grammar (docs/ARCHITECTURE.md §4.3). An axis-sourced d-pad
+ * control must carry its natural polarity; a plain button sourced from an
+ * axis must carry an explicit ±1; sticks, analog triggers and digital
+ * trigger buttons take no polarity at all. */
+static bool wiz_is_hat(enum vpad_control_id id)
+{
+    return id >= VCTRL_DPAD_UP && id <= VCTRL_DPAD_RIGHT;
+}
+
+static bool wiz_is_stick(enum vpad_control_id id)
+{
+    return id >= VCTRL_LEFT_X && id <= VCTRL_RIGHT_Y;
+}
+
+static bool wiz_is_trigger(enum vpad_control_id id)
+{
+    return id == VCTRL_LT || id == VCTRL_RT;
+}
+
+static bool wiz_is_trigger_button(enum vpad_control_id id)
+{
+    return id == VCTRL_LT_BUTTON || id == VCTRL_RT_BUTTON;
+}
+
+/* True when an axis-sourced control may (and for EV_ABS must) carry a
+ * polarity token: a hat or a plain button. */
+static bool wiz_abs_polarity_allowed(enum vpad_control_id id)
+{
+    return !wiz_is_stick(id) && !wiz_is_trigger(id) &&
+           !wiz_is_trigger_button(id);
+}
+
+static int wiz_hat_natural_polarity(enum vpad_control_id id)
+{
+    switch (id) {
+    case VCTRL_DPAD_UP:    return -1;
+    case VCTRL_DPAD_DOWN:  return 1;
+    case VCTRL_DPAD_LEFT:  return -1;
+    case VCTRL_DPAD_RIGHT: return 1;
+    default:               return 0;
+    }
+}
+
 int wizard_skip(struct vpad_wizard *w)
 {
     if (w->index >= WIZ_CONTROL_COUNT) {
@@ -125,7 +169,13 @@ int wizard_back(struct vpad_wizard *w)
     return 0;
 }
 
-int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code)
+bool wizard_axis_polarity_used(enum vpad_control_id ctrl)
+{
+    return wiz_abs_polarity_allowed(ctrl);
+}
+
+int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code,
+                  int8_t polarity)
 {
     if (w->index >= WIZ_CONTROL_COUNT) {
         return -ENOBUFS;
@@ -133,14 +183,34 @@ int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code)
     if (mapping_code_name(ev_type, code) == NULL) {
         return -EINVAL;
     }
+    enum vpad_control_id ctrl = wiz_controls[w->index].id;
+    if (ev_type == EV_ABS && wiz_abs_polarity_allowed(ctrl)) {
+        /* The config grammar needs an explicit ±1 here and, for a d-pad
+         * direction, the polarity must be the natural one. */
+        if (polarity != -1 && polarity != 1) {
+            return -EINVAL;
+        }
+        if (wiz_is_hat(ctrl) &&
+            polarity != (int8_t)wiz_hat_natural_polarity(ctrl)) {
+            return -EINVAL;
+        }
+    }
+    /* Normalize the recorded polarity to what the config grammar stores:
+     * only an axis-sourced hat or plain button keeps a sign; everything
+     * else is polarity-less. This keeps collision detection aligned with
+     * the parser's (ev_type, code, polarity) rule. */
+    int8_t eff = (ev_type == EV_ABS && wiz_abs_polarity_allowed(ctrl))
+                     ? polarity
+                     : 0;
     for (uint32_t i = 0u; i < w->index; i++) {
         if (wiz_mapped(w, i) && w->press[i].ev_type == ev_type &&
-            w->press[i].code == code) {
+            w->press[i].code == code && w->press[i].polarity == eff) {
             return -EEXIST;
         }
     }
     w->press[w->index].ev_type = ev_type;
     w->press[w->index].code = code;
+    w->press[w->index].polarity = eff;
     w->index++;
     return 0;
 }
@@ -183,8 +253,16 @@ int wizard_line(const struct vpad_wizard *w, size_t i, char *dst,
         if (sym == NULL) {
             return -EINVAL;
         }
-        written = snprintf(dst, dst_size, "%s = %s", wiz_controls[ctrl].key,
-                           sym);
+        enum vpad_control_id cid = wiz_controls[ctrl].id;
+        if (w->press[ctrl].ev_type == EV_ABS && wiz_abs_polarity_allowed(cid)) {
+            /* The config grammar spells the token ":-1" / ":1" (no '+'). */
+            written = snprintf(dst, dst_size, "%s = %s:%d",
+                               wiz_controls[ctrl].key, sym,
+                               (int)w->press[ctrl].polarity);
+        } else {
+            written = snprintf(dst, dst_size, "%s = %s", wiz_controls[ctrl].key,
+                               sym);
+        }
     }
     if (written < 0 || (size_t)written >= dst_size) {
         return -ERANGE;
@@ -203,11 +281,13 @@ int wizard_wait_press(int fd, struct wiz_press *out)
         if (ev.type == EV_KEY && ev.value == 1) {
             out->ev_type = EV_KEY;
             out->code = ev.code;
+            out->polarity = 0;
             return 0;
         }
         if (ev.type == EV_ABS && ev.value != 0) {
             out->ev_type = EV_ABS;
             out->code = ev.code;
+            out->polarity = (ev.value < 0) ? -1 : 1;
             return 0;
         }
     }

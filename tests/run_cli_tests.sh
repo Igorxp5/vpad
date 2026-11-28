@@ -909,6 +909,30 @@ else
         "$VPAD" --check-config --config "$tmp/map.ini"
     kill -TERM "$fakemap" 2>/dev/null; wait "$fakemap" 2>/dev/null
 
+    # Hat D-pad: up/down share ABS_HAT0Y and left/right share ABS_HAT0X,
+    # distinguished only by the value sign. The wizard must capture the
+    # sign, record all four directions and render the polarity tokens.
+    "$FAKE_SRC" --name "vpad CLI Map Hat" --phys vpadm5hatsrc \
+        --duration 40 --press-at 99 --press-seq 1 --press-hat \
+        >"$tmp/fakemaphat.log" 2>&1 &
+    fakemaphat=$!
+    "$VPAD" map path:vpadm5hatsrc --profile hatprof --config "$tmp/maphat.ini" \
+        --input-dir /dev/input --timeout 8 </dev/null >"$tmp/maphatrun.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && \
+       grep -qF "dpad_up = ABS_HAT0Y:-1" "$tmp/maphat.ini" && \
+       grep -qF "dpad_down = ABS_HAT0Y:1" "$tmp/maphat.ini" && \
+       grep -qF "dpad_left = ABS_HAT0X:-1" "$tmp/maphat.ini" && \
+       grep -qF "dpad_right = ABS_HAT0X:1" "$tmp/maphat.ini" && \
+       ! grep -qF "already mapped" "$tmp/maphatrun.log"; then
+        ok "map wizard captures the D-pad hat sign for all four directions"
+    else
+        bad "map wizard captures the D-pad hat sign for all four directions (rc=$rc); run log: $(cat "$tmp/maphatrun.log"); file: $(cat "$tmp/maphat.ini" 2>/dev/null)"
+    fi
+    check "the hat wizard's generated config parses" 0 - \
+        "$VPAD" --check-config --config "$tmp/maphat.ini"
+    kill -TERM "$fakemaphat" 2>/dev/null; wait "$fakemaphat" 2>/dev/null
+
     # Cancel: 'q' on stdin right away must abort and write nothing.
     "$FAKE_SRC" --name "vpad CLI Map Src" --phys vpadm5map \
         --duration 8 --press-at 99 --press-seq 1 \

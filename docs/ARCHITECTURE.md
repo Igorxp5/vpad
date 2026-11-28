@@ -1207,10 +1207,21 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   `n`/anything = skip, `q` = cancel, `b`/`back` = roll back to the
   previous control — it is re-prompted with its recorded or skipped state
   discarded; at the first control the re-prompt happens without changing
-  anything. Duplicate codes are rejected (re-prompt) and the canonical
-  symbolic evdev name is recorded. On completion it writes
-  `[profile:<name>]` (a `match = <canonical key>` line plus one
-  `key = CODE` line per recorded control) and the
+  anything. The press is recorded as the full `(ev_type, code, polarity)`
+  triple: for an `EV_ABS` source the `polarity` is the sign of the
+  triggering value (`-1`/`+1`), for `EV_KEY` it is 0. This lets a
+  hat-based D-pad map correctly, where up/down share `ABS_HAT0Y` and
+  left/right share `ABS_HAT0X` and only the value sign distinguishes the
+  directions. Collisions are the same `(ev_type, code, polarity)` triple
+  the config cross-check uses (so opposite directions of one axis are
+  distinct), the canonical symbolic evdev name is recorded, and its
+  display names the direction (`ABS_HAT0Y:-1`). A control that the config
+  grammar cannot accept is rejected and re-prompted: a hat axis with the
+  wrong direction sign, or an axis-sourced button without a sign, prints
+  a distinct message. On completion it writes `[profile:<name>]` (a
+  `match = <canonical key>` line plus one `key = CODE[:±1]` line per
+  recorded control — the polarity token only where the grammar takes one,
+  i.e. an axis-sourced hat or plain button) and the
   `[device "<canonical key>"]` attach through the same editor and the
   same target/overwrite rules as `attach`. Cancel or timeout write
   nothing. Exit `0`/`1`/`2` as for `attach`. The wizard state machine is
@@ -1507,13 +1518,20 @@ No hardware required:
   normalization, invalid names/keys/body lines, small-destination
   `-ERANGE`;
 - map wizard (§8): control order, skip walk, record+render (mid-walk
-  unvisited controls are not rendered), duplicate-code `-EEXIST`
-  rejection, skipped controls hold no code, rollback re-prompts the
-  previous control and discards its old press, rollback clears a skipped
+  unvisited controls are not rendered), `(ev_type, code, polarity)`
+  duplicate `-EEXIST` rejection (opposite directions of one axis are
+  distinct; same code+polarity collides), skipped controls hold no code,
+  rollback re-prompts the previous control and discards its old press
+  (including a recorded axis polarity), rollback clears a skipped
   flag, rollback at the first control leaves it current, two rollbacks in
   a row undo two recorded controls and clear two skips (both re-record
   cleanly), unnamed codes rejected, and `wizard_wait_press` over a pipe
-  (ignores releases/SYN/neutral, reports EOF as `-EIO`, never hangs).
+  (captures the `EV_ABS` value sign as polarity, ignores
+  releases/SYN/neutral, reports EOF as `-EIO`, never hangs). Hat D-pad:
+  both directions of one axis record and render `ABS_HAT0Y:-1`/`:1`
+  (and `ABS_HAT0X` for left/right), a `BTN_DPAD_*` axis control renders
+  with no token, a wrong-direction axis press is rejected `-EINVAL`, and
+  an axis-sourced plain button needs an explicit `±1`.
 
 ### 12.2 Integration tests
 
@@ -1576,7 +1594,12 @@ in wizard control order): the written config contains the
 `[profile:...]` section with the expected symbolic codes (`a =
 BTN_SOUTH` ... `rt_button = BTN_TR2`), parses, and carries the attach;
 `q` on stdin cancels without writing, and a controller that never
-presses aborts after `--timeout` seconds without writing. The attach/map
+presses aborts after `--timeout` seconds without writing. A second
+wizard run against a `--press-seq --press-hat` source (hat D-pad: the
+same `ABS_HAT0Y`/`ABS_HAT0X` code with opposite value signs) writes
+`dpad_up = ABS_HAT0Y:-1`, `dpad_down = ABS_HAT0Y:1`,
+`dpad_left = ABS_HAT0X:-1` and `dpad_right = ABS_HAT0X:1`, logs no
+"already mapped" collision, and the result parses. The attach/map
 error paths (missing key/profile, invalid key/profile name, unknown
 profile, no matching or no connected controller, bad `--timeout`) are
 covered without any hardware.

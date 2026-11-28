@@ -58,7 +58,8 @@ static void usage(void)
             "                        [--phys STR]\n"
             "                        [--duration SECONDS] "
             "[--press-at SECONDS]\n"
-            "                        [--press-seq SECONDS] [--ff]\n"
+            "                        [--press-seq SECONDS] [--press-hat] "
+            "[--ff]\n"
             "       vpad-fake-source --send-ff NAME\n");
 }
 
@@ -302,11 +303,16 @@ int main(int argc, char **argv)
     double press_at = 1.0;
     double press_seq = -1.0;
     bool ff = false;
+    bool press_hat = false;
 
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--ff") == 0) {
             ff = true;
+            continue;
+        }
+        if (strcmp(arg, "--press-hat") == 0) {
+            press_hat = true;
             continue;
         }
         const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
@@ -379,9 +385,20 @@ int main(int argc, char **argv)
         BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL, BTN_THUMBR,
         BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
     };
-    static const unsigned int abs_codes[] = {
-        ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ,
-    };
+    /* Axes advertised by the fake source. --press-hat adds the two hat
+     * axes so a hat-based D-pad can be exercised end to end. */
+    unsigned int abs_codes[8];
+    size_t n_abs = 0u;
+    abs_codes[n_abs++] = ABS_X;
+    abs_codes[n_abs++] = ABS_Y;
+    abs_codes[n_abs++] = ABS_RX;
+    abs_codes[n_abs++] = ABS_RY;
+    abs_codes[n_abs++] = ABS_Z;
+    abs_codes[n_abs++] = ABS_RZ;
+    if (press_hat) {
+        abs_codes[n_abs++] = ABS_HAT0X;
+        abs_codes[n_abs++] = ABS_HAT0Y;
+    }
     int rc = 0;
     for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
         if (ioctl(fd, UI_SET_KEYBIT, (void *)(uintptr_t)codes[i]) != 0) {
@@ -396,6 +413,15 @@ int main(int argc, char **argv)
                 strerror(errno));
         rc = 1;
         goto out;
+    }
+    if (press_hat) {
+        if (ioctl(fd, UI_SET_ABSBIT, (void *)(uintptr_t)ABS_HAT0X) != 0 ||
+            ioctl(fd, UI_SET_ABSBIT, (void *)(uintptr_t)ABS_HAT0Y) != 0) {
+            fprintf(stderr, "vpad-fake-source: UI_SET_ABSBIT(hat) failed: %s\n",
+                    strerror(errno));
+            rc = 1;
+            goto out;
+        }
     }
     if (ff) {
         if (ioctl(fd, UI_SET_EVBIT, (void *)(uintptr_t)EV_FF) != 0) {
@@ -426,13 +452,14 @@ int main(int argc, char **argv)
         rc = 1;
         goto out;
     }
-    for (size_t i = 0; i < sizeof(abs_codes) / sizeof(abs_codes[0]); i++) {
+    for (size_t i = 0; i < n_abs; i++) {
         struct uinput_abs_setup abs;
         memset(&abs, 0, sizeof(abs));
         abs.code = (__u16)abs_codes[i];
+        bool hat = abs_codes[i] == ABS_HAT0X || abs_codes[i] == ABS_HAT0Y;
         bool trigger = abs_codes[i] == ABS_Z || abs_codes[i] == ABS_RZ;
-        abs.absinfo.minimum = trigger ? 0 : -32768;
-        abs.absinfo.maximum = trigger ? 255 : 32767;
+        abs.absinfo.minimum = hat ? -1 : (trigger ? 0 : -32768);
+        abs.absinfo.maximum = hat ? 1 : (trigger ? 255 : 32767);
         if (ioctl(fd, UI_ABS_SETUP, &abs) != 0) {
             fprintf(stderr, "vpad-fake-source: UI_ABS_SETUP(%u) failed: %s\n",
                     abs_codes[i], strerror(errno));
@@ -461,7 +488,7 @@ int main(int argc, char **argv)
 
     /* Neutral baseline. */
     {
-        struct input_event batch[24];
+        struct input_event batch[32];
         memset(batch, 0, sizeof(batch));
         size_t n = 0u;
         for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
@@ -470,7 +497,7 @@ int main(int argc, char **argv)
             batch[n].value = 0;
             n++;
         }
-        for (size_t i = 0; i < sizeof(abs_codes) / sizeof(abs_codes[0]); i++) {
+        for (size_t i = 0; i < n_abs; i++) {
             batch[n].type = EV_ABS;
             batch[n].code = (__u16)abs_codes[i];
             batch[n].value = 0;
@@ -490,12 +517,16 @@ int main(int argc, char **argv)
         bool pressed = press_at >= duration;
 
         /* --press-seq: one press per second in wizard control order, so
-         * `vpad map` can be driven end to end without real hardware. */
-        static const struct {
+         * `vpad map` can be driven end to end without real hardware.
+         * --press-hat substitutes a hat-based D-pad (up/down share
+         * ABS_HAT0Y, left/right share ABS_HAT0X, direction in the value
+         * sign) for the BTN_DPAD_* buttons. */
+        struct seq_step {
             unsigned int type;
             unsigned int code;
             int value;
-        } seq[] = {
+        };
+        static const struct seq_step seq_pad[] = {
             { EV_KEY, BTN_SOUTH, 1 },   { EV_KEY, BTN_EAST, 1 },
             { EV_KEY, BTN_NORTH, 1 },   { EV_KEY, BTN_WEST, 1 },
             { EV_KEY, BTN_TL, 1 },      { EV_KEY, BTN_TR, 1 },
@@ -509,6 +540,24 @@ int main(int argc, char **argv)
             { EV_ABS, ABS_Z, 200 },     { EV_ABS, ABS_RZ, 200 },
             { EV_KEY, BTN_TL2, 1 },     { EV_KEY, BTN_TR2, 1 },
         };
+        static const struct seq_step seq_hat[] = {
+            { EV_KEY, BTN_SOUTH, 1 },   { EV_KEY, BTN_EAST, 1 },
+            { EV_KEY, BTN_NORTH, 1 },   { EV_KEY, BTN_WEST, 1 },
+            { EV_KEY, BTN_TL, 1 },      { EV_KEY, BTN_TR, 1 },
+            { EV_KEY, BTN_SELECT, 1 },  { EV_KEY, BTN_START, 1 },
+            { EV_KEY, BTN_MODE, 1 },    { EV_KEY, BTN_THUMBL, 1 },
+            { EV_KEY, BTN_THUMBR, 1 },  { EV_ABS, ABS_HAT0Y, -1 },
+            { EV_ABS, ABS_HAT0Y, 1 },   { EV_ABS, ABS_HAT0X, -1 },
+            { EV_ABS, ABS_HAT0X, 1 },
+            { EV_ABS, ABS_X, 10000 },   { EV_ABS, ABS_Y, 10000 },
+            { EV_ABS, ABS_RX, 10000 },  { EV_ABS, ABS_RY, 10000 },
+            { EV_ABS, ABS_Z, 200 },     { EV_ABS, ABS_RZ, 200 },
+            { EV_KEY, BTN_TL2, 1 },     { EV_KEY, BTN_TR2, 1 },
+        };
+        const struct seq_step *seq = press_hat ? seq_hat : seq_pad;
+        const size_t n_seq = press_hat
+                                 ? sizeof(seq_hat) / sizeof(seq_hat[0])
+                                 : sizeof(seq_pad) / sizeof(seq_pad[0]);
         size_t seq_i = 0u;
         double next_seq = press_seq;
 
@@ -518,7 +567,7 @@ int main(int argc, char **argv)
             if (ff) {
                 ff_service(fd, &stats);
             }
-            if (press_seq >= 0.0 && seq_i < sizeof(seq) / sizeof(seq[0]) &&
+            if (press_seq >= 0.0 && seq_i < n_seq &&
                 elapsed >= next_seq) {
                 struct input_event ev[3];
                 memset(ev, 0, sizeof(ev));

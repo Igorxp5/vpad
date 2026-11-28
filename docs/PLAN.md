@@ -850,3 +850,30 @@ Tests:
   with `/usr` layout + DKMS-source assertions (skips without `makepkg`
   or as root). Docs: ARCHITECTURE file tree + §10.3/§10.4, README
   install/packaging, USAGE §2.1/§9. Verification: `make test WERROR=1`.
+- 2026-11-28 — **M5 follow-up: map wizard captures the `EV_ABS` value sign
+  (hat D-pad fix).** A controller that reports its D-pad as a hat emits
+  `ABS_HAT0Y` with value `-1` for up and `+1` for down (and `ABS_HAT0X`
+  for left/right), so the wizard — which recorded only `(ev_type, code)` —
+  saw the same "button" twice and reported "already mapped to another
+  control", making a hat D-pad impossible to map. Fix (general, not a
+  D-pad special case): `struct wiz_press` gains `polarity`;
+  `wizard_wait_press()` stores the sign of an `EV_ABS` value (`-1`/`+1`,
+  `0` for `EV_KEY`); `wizard_record()` takes the polarity, validates it
+  against the control's grammar (a hat axis must carry its natural
+  direction, an axis-sourced plain button needs an explicit sign, and
+  polarity is normalized to 0 for sticks/triggers), and detects
+  collisions on the same `(ev_type, code, polarity)` triple the config
+  cross-check uses; `wizard_line()` renders the token only where the
+  grammar takes one (`ABS_HAT0Y:-1` style, `%d` so the positive form is
+  `:1`, not `:+1`). The map CLI passes the sign through, names the
+  direction in its messages, and re-prompts a wrong-direction press with
+  a distinct hint. Tests: `test_wizard.c` rewritten to the new signature
+  plus hat both-directions record/render, wrong-direction `-EINVAL`,
+  `BTN_DPAD_*` no-token, axis-sourced-button polarity, sign capture and
+  rollback-discards-polarity cases; `vpad-fake-source` gains
+  `--press-hat`; the CLI gated block gains a hat end-to-end wizard run
+  asserting all four `ABS_HAT*:±1` lines, no collision, and a parses
+  check. Docs: ARCHITECTURE §8/§12.1/§12.2, USAGE §5. Verification:
+  `make test WERROR=1` → TOTAL ran=319 passed=311 skipped=8 failed=0 on a
+  fully-permissioned host (the installed `vpad.service` must be stopped
+  for the gated suites).
