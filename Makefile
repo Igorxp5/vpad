@@ -216,7 +216,7 @@ endif
 # kernel's headers; not needed for normal operation (uinput is the
 # default sink). Fails with a clear message when the headers are absent.
 # All kbuild output (objects and the .ko) lands under $(KERNEL_BUILD).
-$(KERNEL_BUILD)/vpad_ctl.ko: $(KERNEL_SRC)/vpad_ctl.c $(KERNEL_SRC)/vpad_ctl_uapi.h
+$(KERNEL_BUILD)/vpad_ctl.ko: $(KERNEL_SRC)/vpad_ctl.c $(KERNEL_SRC)/vpad_ctl_uapi.h $(CURDIR)/VERSION
 	@if [ ! -f "$(KDIR)/Makefile" ]; then \
 		echo "error: kernel headers not found at $(KDIR)." >&2; \
 		echo "error: install them (kernel-devel) to build the optional" >&2; \
@@ -224,8 +224,10 @@ $(KERNEL_BUILD)/vpad_ctl.ko: $(KERNEL_SRC)/vpad_ctl.c $(KERNEL_SRC)/vpad_ctl_uap
 		exit 1; \
 	fi
 	mkdir -p $(KERNEL_BUILD)
-	cp $^ $(KERNEL_BUILD)/
-	printf 'obj-m += vpad_ctl.o\n' > $(KERNEL_BUILD)/Kbuild
+	cp $(KERNEL_SRC)/vpad_ctl.c $(KERNEL_SRC)/vpad_ctl_uapi.h $(KERNEL_BUILD)/
+	{ printf '%s\n' 'obj-m += vpad_ctl.o' \
+	    'ccflags-y += -DVPAD_MODULE_VERSION=\"$(VERSION)\"'; \
+	} > $(KERNEL_BUILD)/Kbuild
 	$(MAKE) -C $(KDIR) M=$(KERNEL_BUILD) modules
 
 kernel: $(KERNEL_BUILD)/vpad_ctl.ko

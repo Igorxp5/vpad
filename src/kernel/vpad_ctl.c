@@ -909,7 +909,15 @@ static void __exit vpad_ctl_exit(void)
 module_init(vpad_ctl_init);
 module_exit(vpad_ctl_exit);
 
+/* Release version, injected by the top-level Makefile from the root
+ * VERSION file (-DVPAD_MODULE_VERSION via the generated Kbuild
+ * fragment); the fallback only applies to a bare kbuild invocation.
+ */
+#ifndef VPAD_MODULE_VERSION
+#define VPAD_MODULE_VERSION "0.0.0-unknown"
+#endif
+
 MODULE_DESCRIPTION("Persistent virtual pad sink for the vpad daemon");
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("vpad contributors");
-MODULE_VERSION("0.1");
+MODULE_AUTHOR("Igorxp5 <rogixp5@gmail.com>");
+MODULE_VERSION(VPAD_MODULE_VERSION);
