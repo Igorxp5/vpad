@@ -529,12 +529,12 @@ Update (2026-11-20, user-directed): persistence across daemon restarts is now a
 scheduled requirement (PLAN.md M5), so the sketched small kernel sink is the
 chosen shape for that milestone. It stays a narrow device-owning sink; policy,
 mapping and the FF bridge remain in userspace, and uinput remains the default
-backend. Implemented 2026-11-28 as `kernel/vpad_ctl.c` + the
+backend. Implemented 2026-11-28 as `src/kernel/vpad_ctl.c` + the
 `sink_kernel` backend (ARCHITECTURE §5.6).
 
 ### 7.5 Kernel-side API facts for the vpad_ctl sink
 
-Verified by compiling `kernel/vpad_ctl.c` warning-clean against this
+Verified by compiling `src/kernel/vpad_ctl.c` warning-clean against this
 host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
 
 - `ff_operations` (and `ff_ops`) do **not** exist on this kernel, and

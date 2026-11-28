@@ -1,7 +1,7 @@
 /* vpad-sink-ctl - test/inspection tool for the vpad_ctl kernel sink.
  *
  * Talks to the module's control node with the shared ABI records (see
- * kernel/vpad_ctl_uapi.h). It exists because persistent pads outlive
+ * src/kernel/vpad_ctl_uapi.h). It exists because persistent pads outlive
  * every daemon by design and have no sysfs uevent parent: this tool is
  * how the test suite cleans up pads it created and verifies that a pad
  * survived a daemon restart (stable QUERY birth time) without parsing

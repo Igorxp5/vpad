@@ -8,6 +8,8 @@
 #   make test       build and run the full test suite (alias: check)
 #   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
 #   make probe-tests  build tools and run only the SDL3 probe suite
+#   make kernel   build the optional vpad_ctl kernel sink module into
+#                 $(BUILD)/kernel (needs kernel headers; not required)
 #   make package    build .deb and .rpm packages into $(BUILD)/dist (needs
 #                   dpkg-deb and/or rpmbuild; see packaging/build-*.sh)
 #   make dist       build a source tarball into $(BUILD)/dist
@@ -111,7 +113,10 @@ endif
 # ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
-SRC      := $(wildcard src/*/*.c)
+# src/kernel/ holds the optional kernel sink module (vpad_ctl), built by
+# kbuild through the `kernel` target below, never by this Makefile's
+# rules; it must not match the userspace glob.
+SRC      := $(filter-out src/kernel/%.c,$(wildcard src/*/*.c))
 OBJ      := $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
 MAIN_OBJ := $(OBJDIR)/core/main.o
 LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
@@ -119,11 +124,17 @@ LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
 TEST_SRC := $(wildcard tests/*.c)
 TEST_OBJ := $(patsubst tests/%.c,$(OBJDIR)/tests/%.o,$(TEST_SRC))
 
-# Shared uAPI header of the optional kernel sink module (kernel/vpad_ctl.c
-# is built by kbuild, never by this Makefile; it must not match the src
-# glob above).
-CPPFLAGS += -I$(CURDIR)/kernel
+# Shared uAPI header of the optional kernel sink module (src/kernel/).
+CPPFLAGS += -I$(CURDIR)/src/kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build
+
+# Kernel module staging: kbuild requires a Makefile/Kbuild inside the M=
+# directory and writes all of its artifacts (.o, .mod, .ko, symvers)
+# next to the sources there. The module sources live in src/kernel/;
+# the `kernel` target stages them into $(KERNEL_BUILD) together with a
+# generated Kbuild fragment, so nothing but sources stays in the tree.
+KERNEL_SRC   := $(CURDIR)/src/kernel
+KERNEL_BUILD := $(CURDIR)/$(BUILD)/kernel
 
 PROBE    := $(BINDIR)/vpad-sdl3-probe
 FAKE_BIN := $(BINDIR)/vpad-fake-source
@@ -204,22 +215,28 @@ endif
 # Optional kernel sink module (M5 persistence). Built against the running
 # kernel's headers; not needed for normal operation (uinput is the
 # default sink). Fails with a clear message when the headers are absent.
-kernel:
+# All kbuild output (objects and the .ko) lands under $(KERNEL_BUILD).
+$(KERNEL_BUILD)/vpad_ctl.ko: $(KERNEL_SRC)/vpad_ctl.c $(KERNEL_SRC)/vpad_ctl_uapi.h
 	@if [ ! -f "$(KDIR)/Makefile" ]; then \
 		echo "error: kernel headers not found at $(KDIR)." >&2; \
 		echo "error: install them (kernel-devel) to build the optional" >&2; \
 		echo "       vpad_ctl persistence module; the daemon works without it." >&2; \
 		exit 1; \
 	fi
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel modules
-	@echo "vpad: built kernel/vpad_ctl.ko (load with sudo insmod, see docs/USAGE.md)"
+	mkdir -p $(KERNEL_BUILD)
+	cp $^ $(KERNEL_BUILD)/
+	printf 'obj-m += vpad_ctl.o\n' > $(KERNEL_BUILD)/Kbuild
+	$(MAKE) -C $(KDIR) M=$(KERNEL_BUILD) modules
+
+kernel: $(KERNEL_BUILD)/vpad_ctl.ko
+	@echo "vpad: built $(KERNEL_BUILD)/vpad_ctl.ko (load with sudo insmod, see docs/USAGE.md)"
 
 test: $(BINDIR)/vpad $(BINDIR)/vpad-tests $(FAKE_BIN) $(SINKCTL)
 ifeq ($(SDL3_FOUND),yes)
 	$(MAKE) probe
 endif
 	@if [ -f "$(KDIR)/Makefile" ]; then \
-		$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel modules >/dev/null 2>&1 || \
+		$(MAKE) $(KERNEL_BUILD)/vpad_ctl.ko >/dev/null 2>&1 || \
 			echo "vpad: note: kernel sink module did not build here; its tests skip" >&2; \
 	else \
 		echo "vpad: note: kernel headers absent; kernel sink module not built (tests skip)" >&2; \
@@ -309,6 +326,5 @@ dist:
 
 clean:
 	rm -rf $(BUILD)
-	$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(CURDIR)/kernel clean 2>/dev/null || true
 
 -include $(OBJ:.o=.d) $(TEST_OBJ:.o=.d)

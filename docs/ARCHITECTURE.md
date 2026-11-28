@@ -98,8 +98,11 @@ Build outputs follow a fixed layout under `$(BUILD)` (`BUILD ?= build`):
 object files and their `.d` dependency files under `$(BUILD)/objects/`
 (mirroring the `src/` and `tests/` trees, e.g. `build/objects/core/log.o`),
 and all binaries under `$(BUILD)/bin/` (`vpad`, `vpad-tests`,
-`vpad-sdl3-probe`, `vpad-fake-source`). Packaging scripts point `BUILD`
-at a dedicated directory and follow the same layout.
+`vpad-sdl3-probe`, `vpad-fake-source`). The optional kernel sink module
+is staged and built entirely under `$(BUILD)/kernel/` (`make kernel`
+copies `src/kernel/` sources there with a generated `Kbuild` fragment,
+so the `.ko` lands at `build/kernel/vpad_ctl.ko`). Packaging scripts
+point `BUILD` at a dedicated directory and follow the same layout.
 
 ### 2.4 Source layout
 
@@ -137,8 +140,11 @@ at a dedicated directory and follow the same layout.
 │   ├── binding/
 │   │   ├── slot.c / slot.h
 │   │   └── policy.c / policy.h
-│   └── control/
-│       └── ipc.c / ipc.h
+│   ├── control/
+│   │   └── ipc.c / ipc.h
+│   └── kernel/
+│       ├── vpad_ctl.c        (optional sink module, built by kbuild)
+│       └── vpad_ctl_uapi.h   (shared uAPI header)
 ├── tests/
 │   ├── test.h
 │   ├── test_main.c
@@ -876,9 +882,12 @@ module is never required for normal operation.
 
 Components:
 
-- `kernel/vpad_ctl.c` (+ `kernel/Makefile`, built by `make kernel`,
-  skipped non-fatally by `make test` when no kernel headers are
-  installed): a small module exposing the char device `/dev/vpad-ctl`
+- `src/kernel/vpad_ctl.c` + `src/kernel/vpad_ctl_uapi.h` (built by
+  `make kernel`, which stages them with a generated `Kbuild` fragment
+  into `build/kernel/` and runs kbuild there, so all module artifacts
+  live under `build/`; skipped non-fatally by `make test` when no
+  kernel headers are installed): a small module exposing the char
+  device `/dev/vpad-ctl`
   (class `vpad_ctl`, udev rule `99-vpad-ctl.rules`: GROUP=vpad
   MODE=0660). It owns only the persistent input devices (module param
   `max_devices`, default 16) and forwards events; policy, mapping and
@@ -888,7 +897,7 @@ Components:
   `sink_uinput.c` — required for re-adoption identity matching.
 
 ABI: fixed-size records of `VPAD_CTL_RECORD_SIZE` (440) bytes over the
-control fd, shared through `kernel/vpad_ctl_uapi.h` with static asserts
+control fd, shared through `src/kernel/vpad_ctl_uapi.h` with static asserts
 on both sides. One `open()` is one sink session. Record types:
 user→kernel `CREATE` (declare/adopt a slot's pad with its full
 capability description), `DESTROY` (explicitly remove a pad), `EMIT`

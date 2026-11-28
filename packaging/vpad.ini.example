@@ -34,7 +34,7 @@ log_level = info
 # grab_failed = skip
 # Output sink backend (docs/ARCHITECTURE.md §5.6):
 #   uinput - /dev/uinput, the default; pads live and die with the daemon
-#   kernel - the optional vpad_ctl module (kernel/vpad_ctl.c): pads are
+#   kernel - the optional vpad_ctl module (src/kernel/vpad_ctl.c): pads are
 #            owned by the kernel and survive daemon restarts; the daemon
 #            falls back to uinput with a logged error when the module is
 #            not loaded. Loading the module is never required.

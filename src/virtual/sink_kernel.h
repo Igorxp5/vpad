@@ -1,6 +1,6 @@
 /* sink_kernel.h - persistent kernel-sink output backend (M5).
  * Public interface only. Backends the pads owned by the vpad_ctl kernel
- * module (kernel/vpad_ctl.c): they survive daemon restarts. Optional:
+ * module (src/kernel/vpad_ctl.c): they survive daemon restarts. Optional:
  * normal operation uses the uinput backend (docs/ARCHITECTURE.md §5.6). */
 #ifndef VPAD_SINK_KERNEL_H
 #define VPAD_SINK_KERNEL_H

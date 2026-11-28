@@ -1006,7 +1006,7 @@ static int cmd_doctor(const struct vpad_config *cfg, const char *dir,
             doctor_problem(&rep, "kernel sink node '%s' is missing (%s): "
                                  "the daemon would fall back to uinput; "
                                  "load the module ('sudo insmod "
-                                 "kernel/vpad_ctl.ko', see docs/USAGE.md)",
+                                 "build/kernel/vpad_ctl.ko', see docs/USAGE.md)",
                            kn, strerror(errno));
         } else if (access(kn, R_OK | W_OK) != 0) {
             doctor_problem(&rep, "kernel sink node '%s' is not "

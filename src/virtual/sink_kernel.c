@@ -1,8 +1,8 @@
 /* sink_kernel.c - persistent kernel-sink output backend (M5).
  *
- * Talks to the vpad_ctl kernel module (kernel/vpad_ctl.c) over its
+ * Talks to the vpad_ctl kernel module (src/kernel/vpad_ctl.c) over its
  * character device using the fixed-size record ABI shared through
- * kernel/vpad_ctl_uapi.h. The pads are owned by the module: this backend
+ * src/kernel/vpad_ctl_uapi.h. The pads are owned by the module: this backend
  * never sends DESTROY, so daemon shutdown/restart keeps them alive and a
  * later daemon re-adopts them (docs/ARCHITECTURE.md §5.6).
  *

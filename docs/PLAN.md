@@ -754,3 +754,13 @@ Tests:
   pre-DESTROYs stale pads (persistence by design made an earlier run
   poison the SDL probe suite with a second `vpad Slot 1`) and cleans up
   on the way out. Facts in RESEARCH §7.5; ABI in ARCHITECTURE §5.6.
+- 2026-11-28 — **Repo layout: kernel module sources under `src/`, all
+  build output under `build/`.** `kernel/vpad_ctl.c` and
+  `kernel/vpad_ctl_uapi.h` moved to `src/kernel/` (the userspace glob
+  filters `src/kernel/%.c` out; the uAPI include path is now
+  `-Isrc/kernel`); the `kernel/` directory and its kbuild Makefile are
+  gone. The top-level `make kernel` now stages the sources with a
+  generated `Kbuild` fragment into `build/kernel/` and builds there, so
+  the `.ko` lands at `build/kernel/vpad_ctl.ko` and `make clean` is a
+  plain `rm -rf $(BUILD)` (no kbuild clean shell-out). Docs, packaging
+  (dist tarball members) and `.gitignore` updated to match.

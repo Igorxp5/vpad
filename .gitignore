@@ -8,14 +8,6 @@ build/
 vpad
 !packaging/vpad*
 
-# Kernel module build artifacts (kbuild output in kernel/)
-*.ko
-*.mod
-*.mod.c
-*.cmd
-modules.order
-Module.symvers
-
 # Test and coverage artifacts
 tests/*.test
 *.gcda

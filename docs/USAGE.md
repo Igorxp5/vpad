@@ -268,7 +268,7 @@ behavior.
 
 With the default `sink = uinput`, the virtual pads are owned by the
 daemon and disappear while it restarts. The optional **kernel sink**
-(`kernel/vpad_ctl.c`) keeps them alive across daemon restarts: a small
+(`src/kernel/vpad_ctl.c`) keeps them alive across daemon restarts: a small
 kernel module owns the pad devices, the daemon attaches to it through
 `/dev/vpad-ctl`, and policy, mapping and force feedback stay entirely
 in userspace.
@@ -276,7 +276,7 @@ in userspace.
 Enabling it:
 
 ```sh
-sudo insmod kernel/vpad_ctl.ko          # built by `make kernel`
+sudo insmod build/kernel/vpad_ctl.ko          # built by `make kernel`
 # with `sudo make install` the udev rule 99-vpad-ctl.rules already
 # grants the vpad group access to /dev/vpad-ctl
 ```
