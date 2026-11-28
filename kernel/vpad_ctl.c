@@ -33,6 +33,10 @@
 #include "vpad_ctl_uapi.h"
 
 #define DRV_NAME "vpad_ctl"
+/* Node/device-instance name: the ABI node is /dev/vpad-ctl (uapi
+ * VPAD_CTL_DEVICE_NODE); the underscore form is only the module and
+ * class name, else udev would never apply the 99-vpad-ctl rule. */
+#define NODE_NAME "vpad-ctl"
 #define FF_EFFECTS_MAX 16
 
 static uint max_devices = 16;
@@ -796,7 +800,7 @@ static int __init vpad_ctl_init(void)
         return ret;
     }
 
-    if (!device_create(cls, NULL, devno, NULL, DRV_NAME)) {
+    if (!device_create(cls, NULL, devno, NULL, NODE_NAME)) {
         cdev_del(&ctl_cdev);
         class_destroy(cls);
         unregister_chrdev_region(devno, 1);

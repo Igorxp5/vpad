@@ -553,8 +553,16 @@ host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
   property M5 requires; `input_unregister_device()` on module unload or
   explicit DESTROY is the only removal path.
 - `alloc_chrdev_region()` + `cdev_add()` + `class_create()` produce the
-  `/dev/vpad-ctl` node; udev matches it on `SUBSYSTEM=="vpad_ctl"`
-  (the class name) and `KERNEL=="vpad-ctl"`.
+  control node; udev materializes in `/dev` **the name passed to
+  `device_create()`**, not the module or class name. Registering the
+  device as `DRV_NAME` (`vpad_ctl`) therefore created `/dev/vpad_ctl`
+  and the udev rule (`KERNEL=="vpad-ctl"`) never matched — host
+  evidence 2026-11-28. The module creates the node as `vpad-ctl` under
+  class `vpad_ctl` (hyphenated `/dev` node, underscored kernel
+  identifiers, matching e.g. `loop-control`); udev then matches it on
+  `SUBSYSTEM=="vpad_ctl"` (the class name) and `KERNEL=="vpad-ctl"`.
+  The node defaults to `root:root 0600` until `99-vpad-ctl.rules`
+  grants GROUP=vpad MODE=0660.
 - A blocking `read()` on the control fd with data pending from
   `kernel_read`-side queues (per-file list + `poll` returning
   `EPOLLIN | POLLRDNORM`) behaves like a socket stream: userspace
