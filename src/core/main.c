@@ -1582,6 +1582,12 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                    const char *profile_arg, bool assume_yes,
                    uint32_t timeout_s)
 {
+    /* The wizard polls stdin and then reads exactly one command line per
+     * prompt. Keep stdio from reading ahead into its buffer: otherwise
+     * poll() reports nothing for commands already buffered by fgets, and
+     * a piped/scripted session would stall until the timeout. */
+    setvbuf(stdin, NULL, _IONBF, 0);
+
     if (profile_arg != NULL && profile_arg[0] != '\0') {
         for (const char *p = profile_arg; *p != '\0'; p++) {
             unsigned char c = (unsigned char)*p;
