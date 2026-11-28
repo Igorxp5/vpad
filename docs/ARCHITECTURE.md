@@ -268,10 +268,17 @@ struct sink_ops {
     void (*destroy)(struct sink *snk);
 };
 
+struct policy_ctx {                /* per-event identity context (§6.2) */
+    const struct vpad_device_info *info;  /* NULL = no identity known */
+    const char *canonical_key;            /* §4.4 key, "" when none */
+};
+
 struct policy_ops {
-    int  (*on_source_added)(struct policy *pol, struct source *src);
+    int  (*on_source_added)(struct policy *pol, struct source *src,
+                            const struct policy_ctx *pctx);
     void (*on_source_removed)(struct policy *pol, struct source *src);
-    int  (*select_slot)(struct policy *pol, const struct source *src);
+    int  (*select_slot)(struct policy *pol, const struct source *src,
+                        const struct policy_ctx *pctx);
 };
 ```
 
@@ -314,10 +321,12 @@ The remaining source/mapping/hotplug/policy contracts are pinned in
 - `mapping_apply(profile, ev_type, code, value, out)` keys on
   `(ev_type, code)` — the event type is part of the lookup key because
   evdev code spaces overlap (§8.5).
-- `struct policy` is `{ const struct policy_ops *ops; struct slot_manager
-  *slots; }`; `policy_init_first_free()` prepares an instance. Policy
-  callbacks return/select 0-based slot indices; the `slot_*` API is
-  1-based (§6.1).
+- `struct policy` carries `{ ops, slots, bind, cfg, sticky[] }`;
+  `policy_init()` prepares an instance for `cfg->auto_bind`
+  (`policy_init_first_free()` stays as the no-config convenience form).
+  Policy callbacks return/select 0-based slot indices; the `slot_*` API
+  is 1-based (§6.1); `select_slot` additionally reports `-EBUSY` for an
+  occupied pin (§6.2).
 - The `hotplug` module exposes `hotplug_init()` (udev monitor when built
   with `VPAD_HAVE_UDEV`, else inotify fallback),
   `hotplug_init_inotify()` as the deterministic test seam,
@@ -407,7 +416,7 @@ worked example lives in `packaging/vpad.ini.example`; the schema skeleton:
 [general]
 slots = 1                  # 1..16 virtual pads
 log_level = info           # error|warn|info|debug|trace
-# auto_bind = first-free   # first-free|sticky|fixed (latter two not implemented)
+# auto_bind = first-free   # first-free|sticky|fixed (§6.2)
 # grab_failed = skip       # skip|continue (§8.2)
 
 [slot1]
@@ -417,7 +426,7 @@ profile = auto             # auto | declared name | default | generic
 # Per-unit override/match (§4.4):
 # [device "vidpid:054c:09cc"]
 # profile = dualshock4     # wins over the slot profile for matching units
-# slot = 1                 # parsed now, used by sticky/fixed only (not implemented)
+# slot = 1                 # pins the unit to a slot under every policy (§6.2)
 
 [profile:name]             # name: [A-Za-z0-9._-]+
 match = vidpid:045e:028e   # optional; comma list and/or repeated key (OR)
@@ -565,13 +574,15 @@ Pinned down in the config implementation (`src/config/config.c`, `src/virtual/id
   tokens accumulate with OR semantics).
 - Accepted keys in `[general]`: `slots` (integer 1..16), `log_level`
   (`error|warn|info|debug|trace`), `auto_bind`
-  (`first-free|sticky|fixed` — the latter two parse, warn as not yet
-  implemented and fall back to first-free at runtime), `grab_failed`
+  (`first-free|sticky|fixed`, all live, §6.2), `grab_failed`
   (`skip|continue`, §8.2), `socket` (absolute path with at most 107
   characters or `none`; daemon query socket, §4.6).
-- Accepted keys in `[slotN]`: `bind`, `profile`.
-- Accepted keys in `[device "..."]`: `slot` (1..16, parsed now; warns that
-  only the sticky/fixed policies (not implemented) use it), `profile`. The section key
+- Accepted keys in `[slotN]`: `bind` (parsed; warns when set to a
+  non-default value because per-slot policies are not effective yet —
+  `auto_bind` selects the policy for all slots), `profile`.
+- Accepted keys in `[device "..."]`: `slot` (1..16; pins the unit to a
+  slot under every bind policy, §6.2; a pin above `slots` warns at
+  daemon start and is ignored), `profile`. The section key
   itself must parse as an identity key (§4.4) — otherwise fatal. Duplicate
   device keys are fatal.
 - Accepted keys in `[profile:...]` (fully validated):
@@ -852,7 +863,8 @@ Binding lifecycle:
 
 ### 6.1 First-free policy (initial)
 
-- On source added, choose the lowest slot with no bound source.
+- On source added, choose the lowest slot with no bound source (an
+  explicit `[device] slot =` pin still wins first, §6.2).
 - If no free slot, log a warning and ignore the source.
 - On source removed, clear the binding but keep the virtual pad.
 - On reconnect, the controller gets the lowest free slot.
@@ -870,16 +882,37 @@ Pinned in the binding implementation (`src/binding/slot.c`, `src/binding/policy.
 - The policy only selects and binds; emitting forwarded states is the
   daemon's job (`slot_emit_state`).
 
-### 6.2 Additional policies (M5)
+### 6.2 Additional policies (M5, implemented)
 
-Scheduled in PLAN.md M5, on the same `policy_ops` interface:
+Implemented in `src/binding/policy.c` on the same `policy_ops` interface:
 
 - `sticky`: remember identity → slot and reclaim it on reconnect.
-- `fixed`: `.ini` pins identity → slot (the `slot =` device key is
-  already parsed and warns as unused until then).
+- `fixed`: `.ini` pins identity → slot via the `[device "..."]` `slot =`
+  key; units without a pin fall back to first-free so a partially pinned
+  config still works.
 
-A `promote` policy (a newly connected controller becomes Slot 1) is not
-scheduled. All policies implement the same `policy_ops` interface.
+Pinned in the binding implementation:
+
+- Pin precedence: an explicit `slot =` pin from the best-matching device
+  section (§4.4 identity precedence) wins under **every** policy
+  (`first-free`, `sticky` and `fixed`); un-pinned units follow the
+  policy's own rule. The policy consults the live identity through
+  `policy_ctx` (built by the daemon from the evdev probe).
+- Pin conflicts: when the pinned slot is occupied by another unit, the
+  late arrival is warned about and ignored (`select_slot` reports
+  `-EBUSY`); the incumbent keeps the slot. A pin above `slots` warns at
+  daemon start and is ignored.
+- Sticky memory is runtime-only: the `canonical key → slot` table lives
+  in the policy instance (fixed size `VPAD_MAX_SLOTS * 4`, LRU
+  eviction), is recorded at bind time, survives disconnect/reconnect,
+  and is lost on daemon restart. A remembered slot that is occupied
+  falls back to first-free with a warning. Units with no canonical key
+  (§4.4, `-ENODATA`) behave as first-free and are not remembered.
+- Per-slot `[slotN] bind =` is parsed but not effective: `auto_bind`
+  selects the policy for all slots; setting a non-default per-slot bind
+  warns. A `promote` policy (a newly connected controller becomes
+  Slot 1) is not scheduled. All policies implement the same
+  `policy_ops` interface.
 
 ## 7. Force feedback
 

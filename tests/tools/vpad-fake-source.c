@@ -23,7 +23,7 @@
  * It is a test tool, not part of the daemon.
  *
  * Usage:
- *   vpad-fake-source [--uinput-path PATH] [--name NAME]
+ *   vpad-fake-source [--uinput-path PATH] [--name NAME] [--phys STR]
  *                    [--duration SECONDS] [--press-at SECONDS] [--ff]
  *   vpad-fake-source --send-ff NAME
  *
@@ -49,6 +49,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: vpad-fake-source [--uinput-path PATH] [--name NAME]\n"
+            "                        [--phys STR]\n"
             "                        [--duration SECONDS] "
             "[--press-at SECONDS] [--ff]\n"
             "       vpad-fake-source --send-ff NAME\n");
@@ -288,6 +289,7 @@ int main(int argc, char **argv)
 {
     const char *node = "/dev/uinput";
     const char *name = "vpad FakeSource Test";
+    const char *phys = NULL;
     const char *send_ff = NULL;
     double duration = 5.0;
     double press_at = 1.0;
@@ -309,6 +311,8 @@ int main(int argc, char **argv)
             node = value;
         } else if (strcmp(arg, "--name") == 0) {
             name = value;
+        } else if (strcmp(arg, "--phys") == 0) {
+            phys = value;
         } else if (strcmp(arg, "--send-ff") == 0) {
             send_ff = value;
         } else if (strcmp(arg, "--duration") == 0) {
@@ -412,6 +416,17 @@ int main(int argc, char **argv)
                 strerror(errno));
         rc = 1;
         goto out;
+    }
+    if (phys != NULL) {
+        /* EVIOCGPHYS reads this back: an explicit phys string gives
+         * tests a stable canonical identity key (path scheme) across
+         * device reconnects. */
+        if (ioctl(fd, UI_SET_PHYS, (void *)(uintptr_t)phys) != 0) {
+            fprintf(stderr, "vpad-fake-source: UI_SET_PHYS failed: %s\n",
+                    strerror(errno));
+            rc = 1;
+            goto out;
+        }
     }
     if (ioctl(fd, UI_DEV_CREATE, NULL) != 0) {
         fprintf(stderr, "vpad-fake-source: UI_DEV_CREATE failed: %s\n",

@@ -408,7 +408,7 @@ static bool seen_key(struct parser *p, const char *key)
 }
 
 static int parse_bind(struct parser *p, const char *value, uint32_t line,
-                      enum vpad_bind_policy *out)
+                      enum vpad_bind_policy *out, bool per_slot)
 {
     if (config_bind_policy_from_string(value, out) != 0) {
         set_error(p, line,
@@ -416,10 +416,11 @@ static int parse_bind(struct parser *p, const char *value, uint32_t line,
                   value);
         return -EINVAL;
     }
-    if (*out != VPAD_BIND_FIRST_FREE) {
+    if (*out != VPAD_BIND_FIRST_FREE && per_slot) {
         warn_at(p, line,
-                "bind policy '%s' is not implemented yet; "
-                "it will fall back to first-free at runtime",
+                "per-slot 'bind = %s' is not effective yet: the [general] "
+                "auto_bind policy selects slots for all units; this key is "
+                "reserved for future per-slot policies",
                 value);
     }
     return 0;
@@ -1018,7 +1019,7 @@ static int handle_general_key(struct parser *p, const char *key,
         return 0;
     }
     if (strcmp(key, "auto_bind") == 0) {
-        return parse_bind(p, value, line, &p->cfg->auto_bind);
+        return parse_bind(p, value, line, &p->cfg->auto_bind, false);
     }
     if (strcmp(key, "grab_failed") == 0) {
         if (config_grab_failure_from_string(value, &p->cfg->grab_failed) != 0) {
@@ -1063,7 +1064,7 @@ static int handle_slot_key(struct parser *p, const char *key, const char *value,
 {
     struct vpad_slot_config *slot = &p->cfg->slot[p->slot_index - 1u];
     if (strcmp(key, "bind") == 0) {
-        return parse_bind(p, value, line, &slot->bind);
+        return parse_bind(p, value, line, &slot->bind, true);
     }
     if (strcmp(key, "profile") == 0) {
         return parse_profile_ref(p, value, line, slot->profile,
@@ -1099,9 +1100,6 @@ static int handle_device_key(struct parser *p, const char *key,
         p->n_dev_slots++;
         dev->slot = slot;
         dev->slot_line = line;
-        warn_at(p, line,
-                "device 'slot = %u' is only used by the sticky/fixed bind "
-                "policies (not implemented yet); first-free ignores it", slot);
         return 0;
     }
     if (strcmp(key, "profile") == 0) {

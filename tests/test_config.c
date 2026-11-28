@@ -190,7 +190,7 @@ static int test_parse_valid(void)
     EXPECT_EQ_INT(cfg.device[0].id.scheme, VPAD_ID_SCHEME_UNIQ);
     EXPECT_EQ_INT(cfg.device[0].slot, 2u);
     EXPECT(strcmp(cfg.device[0].profile, "xbox360") == 0);
-    EXPECT_EQ_INT(cfg.warnings, 1u);   /* device slot= warns: reserved key */
+    EXPECT_EQ_INT(cfg.warnings, 0u);   /* device slot= is live since M5 */
 
     log_set_level(VPAD_LOG_INFO);
     return 0;

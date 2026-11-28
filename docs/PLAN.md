@@ -166,12 +166,16 @@ PCSX2; SteamOS/Steam Deck user service.
 
 ## M5 — Multi-slot, policies, persistence and profile CLI (post-v1)
 
+Status: **in progress** — the multi-slot and policy items are complete
+(2026-11-27); the persistence kernel sink, the attach/map CLI and
+`docs/USAGE.md` are not started.
+
 Re-scoped 2026-11-20 (user direction): this milestone contains **only** the
 items below. The DSU server and the `uhid` output backend were dropped from
 M5 and moved to the backlog.
 
-- `slots = 4` with first-free binding across all slots.
-- `sticky` and `fixed` policies using the same `policy_ops` interface:
+- [x] `slots = 4` with first-free binding across all slots.
+- [x] `sticky` and `fixed` policies using the same `policy_ops` interface:
   `auto_bind = sticky|fixed` becomes live at runtime, and `slot =` in
   `[device "..."]` sections becomes effective (it is already parsed).
 - Persistence of the virtual pads across daemon restarts via a small
@@ -596,3 +600,47 @@ Tests:
   removed from M5 and moved to a new Backlog section. Docs updated:
   PLAN M5 + Backlog + risk 5, ARCHITECTURE §5.3/§6.2/§14, RESEARCH §7.3,
   AGENTS.md scope discipline. No code changes.
+- 2026-11-28 — **M5 phase 1 complete: multi-slot + sticky/fixed policies
+  (policies, first of the M5 items).** Delivered: `policy_init(pol, sm,
+  cfg)` selects the policy ops from `cfg->auto_bind` (the daemon uses it
+  instead of the hard-wired first-free init); `sticky` policy with a
+  runtime-only, fixed-size `canonical key → slot` memory in the policy
+  instance (`VPAD_MAX_SLOTS * 4` entries, LRU eviction, recorded at bind
+  time, reclaimed on reconnect, first-free fallback with a warning when
+  the remembered slot is occupied, units without a canonical key behave
+  as first-free); `fixed` policy (device pins win, unpinned units fall
+  back to first-free); `slot =` in `[device "..."]` is live under
+  **every** policy: the policy receives a new `policy_ctx` (live
+  identity + canonical key, built by the daemon from the evdev probe
+  before binding) and consults `config_match_device`; a pin above
+  `slots` warns once at daemon start and is ignored; an occupied pin
+  makes `select_slot` report `-EBUSY` and the late arrival is warned
+  about and ignored (incumbent keeps the slot). All binding goes through
+  the policy's own `select_slot` (shared `add_source_common`). Config:
+  `auto_bind = sticky|fixed` no longer warns (live); device `slot =` no
+  longer warns (live); per-slot `[slotN] bind =` now warns explicitly
+  when non-default (parsed, reserved for future per-slot policies —
+  `auto_bind` selects the policy for all slots). Product decisions
+  pinned with the user: sticky memory runtime-only; occupied pin ignores
+  the late arrival; `slot =` overrides any policy. `vpad-fake-source`
+  gains `--phys STR` (UI_SET_PHYS) so gated tests get a stable
+  `path:`-scheme canonical key across reconnects. New/updated tests:
+  test_policy.c rewritten (9 cases: ops factories, policy_init
+  validation + selection, first-free regression, pin under all three
+  policies + occupied-pin `-EBUSY`, out-of-range pin, sticky reclaim,
+  sticky occupied fallback + memory follows the new binding, sticky LRU
+  eviction, fixed never remembers); test_config.c device-slot warning
+  expectation removed; CLI suite gains 4 gated integration tests (sticky
+  reconnect reclaims the log-parsed old slot and not the lower free
+  one; device pin overrides first-free placement onto slot 4; two units
+  pinned to one slot → the late arrival is ignored; 5 sources for 4
+  slots → warn + ignore, host-agnostic via the parsed rejected name).
+  Verification: `make test WERROR=1` → TOTAL ran=228 passed=227
+  skipped=1 failed=0 on a fully-permissioned host (the one skip is
+  'daemon without uinput access exits 1', not constructible when
+  `/dev/uinput` is writable); the installed `vpad.service` user unit
+  must be stopped while the gated suites run (it grabs fake sources and
+  its pads collide with the SDL probe name assertions). Docs updated:
+  ARCHITECTURE §3.4 (policy_ops + policy_ctx contract), §4.2/§4.5
+  (schema wording), §6.1/§6.2 (pinned M5 semantics); PLAN M5 checklist;
+  packaging/vpad.ini.example comments.

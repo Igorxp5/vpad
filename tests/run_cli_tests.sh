@@ -359,6 +359,14 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
         "needs a readable+writable /dev/uinput and vpad-fake-source"
     skip "bridge maps uploads to the physical source and forwards plays" \
         "needs a readable+writable /dev/uinput and vpad-fake-source"
+    skip "sticky reconnect reclaims the remembered slot" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "device slot = pin overrides first-free placement" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "pin conflict with an occupied slot ignores the late arrival" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "slot exhaustion warns and ignores the extra source" \
+        "needs a writable /dev/uinput and vpad-fake-source"
 else
     # slots = 4 and name-based needles: hosts with a real joystick present
     # bind it to the first free slot, so the fake source may land in a
@@ -580,6 +588,121 @@ else
     else
         bad "bridge forwards effect plays to the physical source; log: $(cat "$tmp/fakeff.log")"
     fi
+
+    # --- M5 binding policies ----------------------------------------------------
+    # sticky: a reconnecting unit (same --phys canonical key) reclaims the
+    # slot it had this run. Slot numbers are parsed from the daemon log so
+    # a real attached joystick occupying a low slot cannot break the
+    # comparison: the reconnect must land on the OLD slot, not the lowest
+    # free one (which is what first-free would hand out).
+    printf '[general]\nslots = 4\nsocket = none\nauto_bind = sticky\n' \
+        > "$tmp/m5sticky.ini"
+    "$VPAD" --config "$tmp/m5sticky.ini" >"$tmp/m5a.log" 2>&1 &
+    m5a=$!
+    sleep 0.5
+    "$FAKE_SRC" --name "vpad Sticky A" --phys vpadm5keyA \
+        --duration 20 --press-at 99 >"$tmp/fake5a.log" 2>&1 &
+    fake5a=$!
+    if ! wait_log "$tmp/m5a.log" "bound to source 'vpad Sticky A'" 20; then
+        bad "sticky: daemon must bind the first fake source; log: $(cat "$tmp/m5a.log")"
+    fi
+    "$FAKE_SRC" --name "vpad Sticky B" --phys vpadm5keyB \
+        --duration 20 --press-at 99 >"$tmp/fake5b.log" 2>&1 &
+    fake5b=$!
+    if ! wait_log "$tmp/m5a.log" "bound to source 'vpad Sticky B'" 20; then
+        bad "sticky: daemon must bind the second fake source; log: $(cat "$tmp/m5a.log")"
+    fi
+    slot_a=$(sed -n "s/.*slot \\([0-9][0-9]*\\) bound to source 'vpad Sticky A'.*/\\1/p" \
+        "$tmp/m5a.log" | head -1)
+    slot_b=$(sed -n "s/.*slot \\([0-9][0-9]*\\) bound to source 'vpad Sticky B'.*/\\1/p" \
+        "$tmp/m5a.log" | head -1)
+
+    # Disconnect both: their slots free; A's (lower) slot stays free.
+    kill -TERM "$fake5a" 2>/dev/null; wait "$fake5a" 2>/dev/null
+    kill -TERM "$fake5b" 2>/dev/null; wait "$fake5b" 2>/dev/null
+    if ! wait_log "$tmp/m5a.log" "released source 'vpad Sticky A'" 16 || \
+       ! wait_log "$tmp/m5a.log" "released source 'vpad Sticky B'" 16; then
+        bad "sticky: disconnects must release both slots; log: $(cat "$tmp/m5a.log")"
+    fi
+
+    # Reconnect B only: sticky reclaims slot_b; first-free would give the
+    # free slot_a (< slot_b).
+    "$FAKE_SRC" --name "vpad Sticky B2" --phys vpadm5keyB \
+        --duration 6 --press-at 99 >"$tmp/fake5c.log" 2>&1 &
+    fake5c=$!
+    if wait_log "$tmp/m5a.log" "bound to source 'vpad Sticky B2'" 20 && \
+       grep -qE "slot $slot_b bound to source 'vpad Sticky B2'" "$tmp/m5a.log" && \
+       [ -n "$slot_a" ] && [ "$slot_a" -lt "$slot_b" ]; then
+        ok "sticky reconnect reclaims the remembered slot"
+    else
+        bad "sticky reconnect reclaims the remembered slot (a=$slot_a b=$slot_b); log: $(cat "$tmp/m5a.log")"
+    fi
+    kill -TERM "$fake5c" 2>/dev/null; wait "$fake5c" 2>/dev/null
+    kill -TERM "$m5a" 2>/dev/null; wait "$m5a" 2>/dev/null
+
+    # `slot =` pin wins under first-free, and two units pinned to the same
+    # slot: the late arrival is warned about and ignored. The pin targets
+    # slot 4 so a real attached joystick cannot occupy it by accident.
+    printf '[general]\nslots = 4\nsocket = none\n' > "$tmp/m5pin.ini"
+    {
+        printf '[device "path:vpadm5keyP"]\nslot = 4\n'
+        printf '[device "path:vpadm5keyQ"]\nslot = 4\n'
+    } >> "$tmp/m5pin.ini"
+    "$VPAD" --config "$tmp/m5pin.ini" >"$tmp/m5b.log" 2>&1 &
+    m5b=$!
+    sleep 0.5
+    "$FAKE_SRC" --name "vpad Pin P" --phys vpadm5keyP \
+        --duration 14 --press-at 99 >"$tmp/fake5d.log" 2>&1 &
+    fake5d=$!
+    if wait_log "$tmp/m5b.log" "slot 4 bound to source 'vpad Pin P'" 20; then
+        ok "device slot = pin overrides first-free placement"
+    else
+        bad "device slot = pin overrides first-free placement; log: $(cat "$tmp/m5b.log")"
+    fi
+    "$FAKE_SRC" --name "vpad Pin Q" --phys vpadm5keyQ \
+        --duration 6 --press-at 99 >"$tmp/fake5e.log" 2>&1 &
+    fake5e=$!
+    if wait_log "$tmp/m5b.log" \
+        "source 'vpad Pin Q' is pinned to an occupied slot: ignoring" 20; then
+        ok "pin conflict with an occupied slot ignores the late arrival"
+    else
+        bad "pin conflict with an occupied slot ignores the late arrival; log: $(cat "$tmp/m5b.log")"
+    fi
+    kill -TERM "$fake5e" 2>/dev/null; wait "$fake5e" 2>/dev/null
+    kill -TERM "$fake5d" 2>/dev/null; wait "$fake5d" 2>/dev/null
+    kill -TERM "$m5b" 2>/dev/null; wait "$m5b" 2>/dev/null
+
+    # Exhaustion: 5 sources for 4 slots -> the fifth warns and is ignored.
+    printf '[general]\nslots = 4\nsocket = none\n' > "$tmp/m5full.ini"
+    "$VPAD" --config "$tmp/m5full.ini" >"$tmp/m5c.log" 2>&1 &
+    m5c=$!
+    sleep 0.5
+    m5fakes=""
+    i5=1
+    while [ "$i5" -le 5 ]; do
+        "$FAKE_SRC" --name "vpad Full $i5" --phys "vpadm5full$i5" \
+            --duration 12 --press-at 99 >"$tmp/fake5f$i5.log" 2>&1 &
+        m5fakes="$m5fakes $!"
+        i5=$((i5 + 1))
+        sleep 0.7
+    done
+    if wait_log "$tmp/m5c.log" "no free slot for source 'vpad Full" 30; then
+        # Host-agnostic: with a real joystick around, any of the five may
+        # be the rejected one; what must hold is that the rejected fake
+        # never got bound.
+        rej=$(grep -oE "no free slot for source 'vpad Full [0-9]'" \
+            "$tmp/m5c.log" | head -1 | sed -E 's/.*Full ([0-9]+).*/\1/')
+        if [ -n "$rej" ] && \
+           ! grep -qE "slot [0-9]+ bound to source 'vpad Full $rej'" "$tmp/m5c.log"; then
+            ok "slot exhaustion warns and ignores the extra source"
+        else
+            bad "slot exhaustion warns and ignores the extra source; log: $(cat "$tmp/m5c.log")"
+        fi
+    else
+        bad "slot exhaustion warns and ignores the extra source; log: $(cat "$tmp/m5c.log")"
+    fi
+    for f5 in $m5fakes; do kill -TERM "$f5" 2>/dev/null; wait "$f5" 2>/dev/null; done
+    kill -TERM "$m5c" 2>/dev/null; wait "$m5c" 2>/dev/null
 fi
 
 # --- packaging: udev rules, systemd user unit, sysusers ------------------------

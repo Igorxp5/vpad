@@ -34,8 +34,9 @@
 #define VPAD_PROFILE_BUILTIN_DEFAULT "default"
 #define VPAD_PROFILE_BUILTIN_GENERIC "generic"
 
-/* Binding policy named by `bind =` / `auto_bind =`. Only first-free is
- * implemented; sticky/fixed are accepted and warn. */
+/* Binding policy named by `bind =` / `auto_bind =`. All three are
+ * implemented (docs/ARCHITECTURE.md §6); per-slot `bind =` is parsed but
+ * not effective yet (auto_bind selects the policy for all slots). */
 enum vpad_bind_policy {
     VPAD_BIND_FIRST_FREE = 0,
     VPAD_BIND_STICKY,
@@ -128,8 +129,8 @@ struct vpad_profile_config {
 };
 
 /* A parsed [device "<key>"] section. The profile key overrides the
- * slot profile for the matching unit; the slot key is parsed now but
- * reserved for the fixed/sticky policies (not implemented yet). */
+ * slot profile for the matching unit; the slot key pins the unit to a
+ * slot under every bind policy (docs/ARCHITECTURE.md §6.2). */
 struct vpad_device_config {
     struct vpad_identity_ref id;      /* parsed composite key */
     char key[VPAD_NAME_MAX];          /* key as written in the file */

@@ -23,8 +23,10 @@ log_level = info
 # disables the listener; the CLI --socket option overrides this key.
 # socket = /run/user/1000/vpad/daemon.sock
 # socket = none
-# Default binding policy for slots without an explicit [slotN] section.
-# Only first-free is implemented; sticky/fixed are not implemented yet.
+# Binding policy for physical units (docs/ARCHITECTURE.md §6):
+#   first-free - lowest free slot (default)
+#   sticky     - a unit reclaims the slot it last had this daemon run
+#   fixed      - honor [device] slot = pins; unpinned units use first-free
 # auto_bind = first-free
 # Behavior when EVIOCGRAB fails on a physical controller:
 #   skip     - warn and ignore the device (default)
@@ -32,6 +34,8 @@ log_level = info
 # grab_failed = skip
 
 [slot1]
+# Per-slot bind is reserved for future per-slot policies (it warns when
+# set to anything but the default); auto_bind above selects the policy.
 bind = first-free
 # auto selects the first [profile:...] whose match = tokens hit the
 # physical unit; when none match, the built-in 'generic' profile is used
@@ -52,8 +56,8 @@ profile = auto
 # Higher-precedence schemes win: uniq > serial > path > vidpid > name.
 # [device "vidpid:054c:09cc"]
 # profile = dualshock4
-# The slot = key is parsed now but only used by the sticky/fixed bind
-# policies (not implemented yet); first-free ignores it:
+# The slot = key pins this unit to a slot under every bind policy; if the
+# pinned slot is occupied by another unit, the late arrival is ignored:
 # slot = 1
 
 [profile:xbox360]

@@ -2,8 +2,9 @@
  *
  * Runtime: creates the configured virtual pads, emits the neutral
  * startup state, scans /dev/input for physical joystick sources, binds
- * them through the first-free policy, forwards mapped batches to the
- * bound slots, tracks hotplug add/remove (udev monitor or inotify),
+ * them through the configured bind policy (first-free, sticky or fixed),
+ * forwards mapped batches to the bound slots, tracks hotplug
+ * add/remove (udev monitor or inotify),
  * emits neutral on disconnect and waits on a signalfd until
  * SIGINT/SIGTERM.
  *
@@ -304,7 +305,20 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
         return rc;
     }
 
-    int index = ctx->policy.ops->on_source_added(&ctx->policy, &se->base);
+    /* Identity first: the binding policy consults it for `slot =` pins
+     * and sticky memory (§6.2). */
+    struct vpad_device_info info;
+    source_evdev_info_from_probe(&probe, &info);
+    if (identity_build_canonical(&info, ctx->source_key[free_slot]) != 0) {
+        ctx->source_key[free_slot][0] = '\0';
+    }
+    const struct policy_ctx pctx = {
+        .info = &info,
+        .canonical_key = ctx->source_key[free_slot],
+    };
+
+    int index = ctx->policy.ops->on_source_added(&ctx->policy, &se->base,
+                                                 &pctx);
     if (index < 0) {
         source_close(&se->base);
         return index;
@@ -313,11 +327,6 @@ static int try_add_source(struct daemon_ctx *ctx, int ep_fd, const char *path)
     /* Pick the mapping profile for this unit once its slot is known
      * (device-section profile override, then the slot reference, then
      * auto matching). Events only flow after the epoll registration. */
-    struct vpad_device_info info;
-    source_evdev_info_from_probe(&probe, &info);
-    if (identity_build_canonical(&info, ctx->source_key[free_slot]) != 0) {
-        ctx->source_key[free_slot][0] = '\0';
-    }
     const char *slot_ref = "auto";
     if (index >= 0 && (uint32_t)index < ctx->cfg->slots) {
         slot_ref = ctx->cfg->slot[(uint32_t)index].profile;
@@ -1072,7 +1081,7 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
             }
         }
 
-        if (policy_init_first_free(&ctx->policy, &ctx->slots) != 0) {
+        if (policy_init(&ctx->policy, &ctx->slots, ctx->cfg) != 0) {
             log_error("cannot initialize the binding policy");
             ipc_server_close(&ctx->ipc);
             slot_manager_shutdown(&ctx->slots);
