@@ -271,6 +271,12 @@ struct source_ops {
                       int16_t *out_id);
     int  (*ff_erase)(struct source *src, int16_t effect_id);
     int  (*ff_play)(struct source *src, int16_t effect_id, bool on);
+    /* Map lease (§4.6): suspend releases the exclusive EVIOCGRAB without
+     * closing the device or dropping the slot binding; resume re-grabs,
+     * drains buffered events and resyncs state. Either may be NULL
+     * (dispatcher returns -ENOTSUP). */
+    int  (*suspend)(struct source *src);
+    int  (*resume)(struct source *src);
     void (*close)(struct source *src);
 };
 
@@ -336,6 +342,14 @@ The remaining source/mapping/hotplug/policy contracts are pinned in
   consumed by one call (>= 0) or negative errno (`-EAGAIN` nothing
   available, `-ENODEV` source gone). State accumulates in `src->state`
   across calls.
+- `source_ops.suspend`/`resume` implement the map lease (§4.6): a
+  suspend releases the kernel `EVIOCGRAB` (passing `NULL` — the kernel
+  branches on the ioctl argument being NULL, not on `*arg`) and leaves
+  the fd and slot binding intact; a resume re-grabs (bounded `EBUSY`
+  retries), drains events queued while another process held the device
+  and rebuilds `src->state` through the same `EVIOCGKEY`/`EVIOCGABS`
+  path as `SYN_DROPPED`. Both are no-ops when nothing was grabbed, so
+  the dispatchers return `-ENOTSUP` for backends without them.
 - `mapping_apply(profile, ev_type, code, value, out)` keys on
   `(ev_type, code)` — the event type is part of the lookup key because
   evdev code spaces overlap (§8.5).
@@ -675,12 +689,14 @@ Server lifecycle:
 
 Wire format v1 (line-oriented text, LF line endings):
 
-- One request per connection: the verb `status` followed by `\n`, at
-  most 63 characters total. Longer requests get `error
-  request-too-long\n`; unknown verbs or empty lines get `error
-  bad-request\n`; both are followed by connection close. A client that
-  disconnects before completing a request is answered nothing and
-  ignored. The daemon survives every malformed input case.
+- One request per connection line, at most 255 characters total
+  (`VPAD_IPC_REQ_MAX`). Longer requests get `error request-too-long\n`;
+  unknown verbs or empty lines get `error bad-request\n`; both are
+  followed by connection close. A client that disconnects before
+  completing a request is answered nothing and ignored. The daemon
+  survives every malformed input case. Two verbs are accepted:
+  - `status` — read the live slot/binding table (below);
+  - `map <absolute-device-node>` — take a *map lease* on a bound source.
 - The `status` reply is a header line plus exactly one line per
   configured slot; then the server closes:
 
@@ -702,6 +718,28 @@ Wire format v1 (line-oriented text, LF line endings):
   garbage.
 - The whole reply fits a fixed 32768-byte buffer; if a snapshot could
   not fit, the server sends `error status-too-large\n` instead.
+
+Map lease (`map <device-node>`), used by `vpad map` to read a
+controller the daemon has grabbed (§12.2):
+
+- The daemon looks up the source whose `path` equals the node. When one
+  is bound it suspends it (`source_ops.suspend`: release `EVIOCGRAB`
+  with `NULL`, stop forwarding, keep the slot binding), then replies
+  `ok\n` and **keeps the connection open**. The connection *is* the
+  lease: it is released when the client closes it. A `map` request with
+  no map-ops support (or a bad/relative node) gets `error
+  bad-request\n`; a lease failure gets `error cannot-release\n`; a
+  second `map` while a lease is active gets `error busy\n` (all followed
+  by close).
+- While the lease is active the daemon ignores that source's readable
+  events (the client is the grabber, so normally there are none). When
+  the lease connection closes (normally, or on a crash/timeout), the
+  daemon re-grabs the source (`source_ops.resume`, bounded `EBUSY`
+  retries), drains stale events, resyncs and re-emits the current state.
+- The node argument must be absolute and shorter than the 200-byte
+  argument buffer. Only one lease may be active at a time. The lease is
+  torn down on daemon shutdown; `ipc_server_close` closes the lease
+  connection without resuming (the sources are torn down anyway).
 
 `vpad list` behavior (§8.6): it always prints the config view and the
 `/dev/input` pad scan first, then queries the socket. When reachable it
@@ -1200,10 +1238,17 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   from a connected controller and attaches it. Target selection: the
   given key, else the only connected candidate (0 or multiple candidates
   fail with a clear listing). The profile name defaults to
-  `custom-<vid><pid>`. The wizard then walks all 23 virtual controls in
+  `custom-<vid><pid>`. The node is grabbed (`EVIOCGRAB`); when that fails
+  with `EBUSY` and the query socket is reachable, `map` takes a map lease
+  on the device (`map <node>`, §4.6) so a running daemon releases its own
+  grab, then retries the grab. An `EBUSY` that persists (a foreign
+  holder such as Steam Input, or `--socket none`) is a clear error — the
+  wizard would receive no events otherwise (the kernel delivers evdev
+  events only to the grabbing client); other grab errors stay a note.
+  The wizard then walks all 23 virtual controls in
   config-key order: for each it prompts, waits up to `--timeout` seconds
   (default 10) for a press on the device (`EV_KEY` value 1 or `EV_ABS`
-  value != 0, taken after `EVIOCGRAB` on the node) or a stdin command:
+  value != 0) or a stdin command:
   `n`/anything = skip, `q` = cancel, `b`/`back` = roll back to the
   previous control — it is re-prompted with its recorded or skipped state
   discarded; at the first control the re-prompt happens without changing
@@ -1224,8 +1269,10 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   i.e. an axis-sourced hat or plain button) and the
   `[device "<canonical key>"]` attach through the same editor and the
   same target/overwrite rules as `attach`. Cancel or timeout write
-  nothing. Exit `0`/`1`/`2` as for `attach`. The wizard state machine is
-  unit-testable without hardware (fd seam over a pipe).
+  nothing. On every exit path the device fd is closed *before* the lease
+  connection, so the daemon's re-grab never races a still-held
+  `EVIOCGRAB`. Exit `0`/`1`/`2` as for `attach`. The wizard state machine
+  is unit-testable without hardware (fd seam over a pipe).
 - The config editor (`src/config/edit.c`) is pure text transformation:
   it preserves comments and unrelated sections, normalizes the trailing
   newline, and reports whether the target section already existed so

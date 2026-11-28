@@ -359,12 +359,20 @@ Used by `src/physical/source_evdev.c` and `src/physical/hotplug.c`. Sources:
 - `EVIOCSCLOCKID(CLOCK_MONOTONIC)` switches event timestamps to the
   monotonic clock; treat failure as non-fatal (debug), since the fd may
   not support it and the timestamp is not used for forwarding decisions.
-- `EVIOCGRAB` is one-owner-per-device: a second grab from another
-  process (or another vpad instance) fails with `EBUSY`. Closing the
-  fd releases the grab implicitly; there is no separate release ioctl.
-  A grabbed device remains openable and readable by others if the
-  owner did not grab them first, so `grab_failed = continue` only
-  skips exclusivity, not access.
+- `EVIOCGRAB` is one-owner-per-device: while a client holds the grab,
+  the kernel delivers that device's events **only to that client**
+  (`evdev_events()`: `grab` set → `evdev_pass_values(grab)`, else every
+  client on `client_list`), so any other reader receives nothing. A
+  second grab fails with `EBUSY`. The kernel branches on the ioctl
+  argument being **NULL**, not on `*arg` (`evdev_do_ioctl`: `if (p)
+  evdev_grab(...) else evdev_ungrab(...)`), so a release must pass a
+  NULL pointer — `ioctl(fd, EVIOCGRAB, &zero)` is a *grab*, not a
+  release. Closing the fd also releases the grab. There is no separate
+  release ioctl. `grab_failed = continue` therefore skips exclusivity
+  only; it cannot recover events once another client has grabbed the
+  device. vpad uses the NULL form to implement the `vpad map` lease
+  (`source_ops.suspend`, §6.4 marker) without closing the fd.
+  (Verified against `drivers/input/evdev.c`, 2026-11-28.)
 - `EVIOCGKEY` returns one packed bitmap of current key/button states
   (nonzero = pressed, including `BTN_*`); `EVIOCGABS(code)` returns
   `struct input_absinfo` whose `value` field is the current axis value.

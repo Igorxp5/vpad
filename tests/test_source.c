@@ -66,6 +66,8 @@ static int test_source_dispatchers(void)
     EXPECT_EQ_INT(source_ff_upload(&src, NULL, NULL), -EINVAL);
     EXPECT_EQ_INT(source_ff_erase(&src, 0), -ENOTSUP);
     EXPECT_EQ_INT(source_ff_play(&src, 0, true), -ENOTSUP);
+    EXPECT_EQ_INT(source_suspend(&src), -ENOTSUP);
+    EXPECT_EQ_INT(source_resume(&src), -ENOTSUP);
     source_close(&src);
     EXPECT_EQ_INT(fake_close_calls, 1u);
 
@@ -76,8 +78,69 @@ static int test_source_dispatchers(void)
     EXPECT_EQ_INT(source_ff_upload(&src, NULL, NULL), -EINVAL);
     EXPECT_EQ_INT(source_ff_erase(&src, 0), -EINVAL);
     EXPECT_EQ_INT(source_ff_play(&src, 0, true), -EINVAL);
+    EXPECT_EQ_INT(source_suspend(&src), -EINVAL);
+    EXPECT_EQ_INT(source_resume(&src), -EINVAL);
     source_close(&src);                        /* must not crash */
     EXPECT_EQ_INT(source_open(NULL, "x"), -EINVAL);
+    EXPECT_EQ_INT(source_suspend(NULL), -EINVAL);
+    EXPECT_EQ_INT(source_resume(NULL), -EINVAL);
+    return 0;
+}
+
+/* --- map-lease suspend/resume (docs/ARCHITECTURE.md §4.6) ------------------- */
+
+static unsigned suspend_calls;
+static unsigned resume_calls;
+
+static int fake_suspend(struct source *src)
+{
+    (void)src;
+    suspend_calls++;
+    return 0;
+}
+
+static int fake_resume(struct source *src)
+{
+    (void)src;
+    resume_calls++;
+    return 0;
+}
+
+static const struct source_ops lease_fake_ops = {
+    .open = fake_ops_open,
+    .read = fake_ops_read,
+    .suspend = fake_suspend,
+    .resume = fake_resume,
+    .close = fake_ops_close,
+};
+
+static int test_source_suspend_resume(void)
+{
+    struct source src;
+    memset(&src, 0, sizeof(src));
+    src.ops = &lease_fake_ops;
+
+    suspend_calls = 0u;
+    resume_calls = 0u;
+    EXPECT_EQ_INT(source_suspend(&src), 0);
+    EXPECT_EQ_INT(source_resume(&src), 0);
+    EXPECT_EQ_INT(suspend_calls, 1u);
+    EXPECT_EQ_INT(resume_calls, 1u);
+
+    /* The evdev backend treats an ungrab attempt when nothing is held as
+     * a no-op, and resume on a non-evdev (pipe) fd stays safe. */
+    int fds[2];
+    if (pipe(fds) != 0) {
+        SKIP("cannot create a pipe");
+    }
+    struct source_evdev se;
+    EXPECT_EQ_INT(source_evdev_init_fd(&se, fds[1], "pipe:lease"), 0);
+    EXPECT(!se.grabbed);
+    EXPECT_EQ_INT(source_suspend(&se.base), 0);   /* nothing held */
+    EXPECT_EQ_INT(source_suspend(&se.base), 0);
+    EXPECT_EQ_INT(source_resume(&se.base), 0);    /* drain + resync no-op */
+    close(fds[0]);
+    source_close(&se.base);
     return 0;
 }
 
@@ -457,6 +520,7 @@ static int test_source_evdev_info_from_probe(void)
 void suite_source(void)
 {
     RUN(test_source_dispatchers);
+    RUN(test_source_suspend_resume);
     RUN(test_source_evdev_init);
     RUN(test_source_evdev_open_errors);
     RUN(test_source_classification);

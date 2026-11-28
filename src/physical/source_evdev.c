@@ -402,6 +402,84 @@ static int evdev_read(struct source *src, struct gamepad_state *out)
     return batches;
 }
 
+/* --- map-lease suspend/resume (docs/ARCHITECTURE.md §4.6) -------------------- */
+
+/* Discards events queued while the daemon was not the exclusive grabber
+ * (another process held the device), so a resume cannot replay presses
+ * that were meant for `vpad map`. The fd is O_NONBLOCK. */
+static void evdev_drain(struct source_evdev *se)
+{
+    struct input_event buf[VPAD_EVDEV_BATCH_EVENTS];
+    for (;;) {
+        ssize_t n = read(se->fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;                            /* EAGAIN or a real error */
+        }
+        if (n == 0 || (size_t)n < sizeof(buf)) {
+            break;
+        }
+    }
+}
+
+static int evdev_suspend(struct source *src)
+{
+    struct source_evdev *se = (struct source_evdev *)src;
+    if (se->fd < 0 || !se->grabbed) {
+        return 0;                             /* nothing held, nothing to do */
+    }
+    /* The kernel branches on the pointer value, not *p: a non-NULL arg
+     * grabs, NULL releases (drivers/input/evdev.c, RESEARCH §6.4). */
+    if (ioctl(se->fd, EVIOCGRAB, (void *)0) != 0) {
+        int err = errno;
+        log_warn("releasing the exclusive grab on source '%s' failed: %s",
+                 src->path, strerror(err));
+        return -err;
+    }
+    se->grabbed = false;
+    log_debug("released the exclusive grab on source '%s' for mapping",
+              src->path);
+    return 0;
+}
+
+static int evdev_resume(struct source *src)
+{
+    struct source_evdev *se = (struct source_evdev *)src;
+    if (se->fd < 0) {
+        return 0;
+    }
+    if (se->grab_policy == VPAD_GRAB_FAILED_SKIP) {
+        /* The map client drops its own grab before ending the lease, but
+         * be tolerant of a brief overlap: retry EBUSY a few times. */
+        static const struct timespec retry_delay = { 0, 20000000L };
+        for (unsigned int attempt = 0u;; attempt++) {
+            long grab = 1;
+            if (ioctl(se->fd, EVIOCGRAB, &grab) == 0) {
+                se->grabbed = true;
+                log_debug("re-grabbed source '%s' after mapping", src->path);
+                break;
+            }
+            int err = errno;
+            if (err != EBUSY || attempt >= 4u) {
+                log_warn("re-grabbing source '%s' after mapping failed: %s "
+                         "(reading without exclusive access)", src->path,
+                         strerror(err));
+                break;
+            }
+            while (nanosleep(&retry_delay, NULL) != 0 && errno == EINTR) {
+                /* Signals are blocked process-wide (signalfd). */
+            }
+        }
+    }
+    /* Drop anything that accumulated while we were not the grabber, then
+     * rebuild the authoritative state from the current inputs. */
+    evdev_drain(se);
+    evdev_resync(se);
+    return 0;
+}
+
 /* --- close ------------------------------------------------------------------- */
 
 static void evdev_close(struct source *src)
@@ -493,6 +571,8 @@ static const struct source_ops evdev_ops = {
     .ff_upload = evdev_ff_upload,
     .ff_erase = evdev_ff_erase,
     .ff_play = evdev_ff_play,
+    .suspend = evdev_suspend,
+    .resume = evdev_resume,
     .close = evdev_close,
 };
 

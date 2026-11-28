@@ -64,6 +64,28 @@ int source_ff_play(struct source *src, int16_t effect_id, bool on)
     return src->ops->ff_play(src, effect_id, on);
 }
 
+int source_suspend(struct source *src)
+{
+    if (src == NULL || src->ops == NULL) {
+        return -EINVAL;
+    }
+    if (src->ops->suspend == NULL) {
+        return -ENOTSUP;
+    }
+    return src->ops->suspend(src);
+}
+
+int source_resume(struct source *src)
+{
+    if (src == NULL || src->ops == NULL) {
+        return -EINVAL;
+    }
+    if (src->ops->resume == NULL) {
+        return -ENOTSUP;
+    }
+    return src->ops->resume(src);
+}
+
 void source_close(struct source *src)
 {
     if (src == NULL || src->ops == NULL || src->ops->close == NULL) {

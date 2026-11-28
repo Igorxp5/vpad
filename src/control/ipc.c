@@ -22,13 +22,26 @@
 
 /* --- request parsing ------------------------------------------------------ */
 
-int ipc_parse_request(const char *line)
+int ipc_parse_request(const char *line, struct ipc_request *out)
 {
-    if (line == NULL) {
+    if (line == NULL || out == NULL) {
         return -EINVAL;
     }
+    memset(out, 0, sizeof(*out));
     if (strcmp(line, "status") == 0) {
-        return VPAD_IPC_CMD_STATUS;
+        out->cmd = VPAD_IPC_CMD_STATUS;
+        return 0;
+    }
+    static const char map_prefix[] = "map ";
+    if (strncmp(line, map_prefix, sizeof(map_prefix) - 1u) == 0) {
+        const char *node = line + (sizeof(map_prefix) - 1u);
+        size_t n = strlen(node);
+        if (n == 0u || node[0] != '/' || n >= sizeof(out->arg)) {
+            return -EINVAL;
+        }
+        out->cmd = VPAD_IPC_CMD_MAP;
+        memcpy(out->arg, node, n + 1u);
+        return 0;
     }
     return -EINVAL;
 }
@@ -402,6 +415,7 @@ int ipc_server_open(struct ipc_server *srv, const char *path)
     }
     memset(srv, 0, sizeof(*srv));
     srv->fd = -1;
+    srv->lease_fd = -1;
 
     struct sockaddr_un addr;
     int rc = fill_addr(&addr, path);
@@ -490,8 +504,9 @@ static int serve_error(int conn, const char *reason)
     return rc;
 }
 
-int ipc_server_serve(const struct ipc_server *srv,
-                     const struct vpad_status_snapshot *snap)
+int ipc_server_serve(struct ipc_server *srv,
+                     const struct vpad_status_snapshot *snap,
+                     const struct ipc_map_ops *map)
 {
     if (srv == NULL || srv->fd < 0 || snap == NULL) {
         return -EINVAL;
@@ -553,8 +568,39 @@ int ipc_server_serve(const struct ipc_server *srv,
     }
     req[nl] = '\0';
 
-    int cmd = ipc_parse_request(req);
-    if (cmd != VPAD_IPC_CMD_STATUS) {
+    struct ipc_request parsed;
+    if (ipc_parse_request(req, &parsed) != 0) {
+        return serve_error(conn, "bad-request");
+    }
+
+    if (parsed.cmd == VPAD_IPC_CMD_MAP) {
+        if (map == NULL || map->release == NULL) {
+            return serve_error(conn, "bad-request");
+        }
+        if (srv->lease_fd >= 0) {
+            return serve_error(conn, "busy");
+        }
+        int rrc = map->release(map->ctx, parsed.arg);
+        if (rrc != 0) {
+            return serve_error(conn, "cannot-release");
+        }
+        int wrc = write_all(conn, "ok\n", 3u);
+        if (wrc != 0) {
+            /* The client vanished before reading the reply: undo the
+             * release so the daemon keeps owning the source. */
+            if (map->resume != NULL) {
+                map->resume(map->ctx, parsed.arg);
+            }
+            close(conn);
+            return wrc;
+        }
+        srv->lease_fd = conn;
+        srv->map_ops = map;
+        snprintf(srv->lease_path, sizeof(srv->lease_path), "%s", parsed.arg);
+        return 1;
+    }
+
+    if (parsed.cmd != VPAD_IPC_CMD_STATUS) {
         return serve_error(conn, "bad-request");
     }
 
@@ -574,11 +620,47 @@ int ipc_server_serve(const struct ipc_server *srv,
     return rc;
 }
 
+int ipc_server_lease_fd(const struct ipc_server *srv)
+{
+    return (srv != NULL) ? srv->lease_fd : -1;
+}
+
+int ipc_server_lease_event(struct ipc_server *srv,
+                           const struct ipc_map_ops *map)
+{
+    if (srv == NULL || srv->lease_fd < 0) {
+        return -EINVAL;
+    }
+    int conn = srv->lease_fd;
+    /* Drain whatever the client sent before closing (an explicit
+     * "end-map" or just EOF); the content is irrelevant. */
+    char drain[64];
+    while (recv(conn, drain, sizeof(drain), MSG_DONTWAIT) > 0) {
+        /* keep draining */
+    }
+    close(conn);
+    srv->lease_fd = -1;
+
+    const struct ipc_map_ops *ops = (map != NULL) ? map : srv->map_ops;
+    if (ops != NULL && ops->resume != NULL && srv->lease_path[0] != '\0') {
+        ops->resume(ops->ctx, srv->lease_path);
+    }
+    srv->lease_path[0] = '\0';
+    srv->map_ops = NULL;
+    return 0;
+}
+
 void ipc_server_close(struct ipc_server *srv)
 {
     if (srv == NULL) {
         return;
     }
+    if (srv->lease_fd >= 0) {
+        close(srv->lease_fd);
+        srv->lease_fd = -1;
+    }
+    srv->lease_path[0] = '\0';
+    srv->map_ops = NULL;
     if (srv->fd >= 0) {
         close(srv->fd);
         srv->fd = -1;
@@ -647,4 +729,100 @@ int ipc_client_query(const char *path, const char *request,
     out[n] = '\0';
     *out_len = n;
     return 0;
+}
+
+/* --- map-lease client (docs/ARCHITECTURE.md §4.6) ---------------------------- */
+
+/* Reads one '\n'-terminated reply line into out (bounded). Returns 0, or
+ * negative errno (-ETIMEDOUT on timeout, -EMSGSIZE when oversized). */
+static int read_line(int fd, char *out, size_t out_size)
+{
+    size_t n = 0u;
+    while (n + 1u < out_size) {
+        char c;
+        ssize_t r = recv(fd, &c, 1u, 0);
+        if (r < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return (errno == EAGAIN || errno == EWOULDBLOCK) ? -ETIMEDOUT
+                                                             : -errno;
+        }
+        if (r == 0) {
+            break;                           /* server closed */
+        }
+        if (c == '\n') {
+            out[n] = '\0';
+            return 0;
+        }
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    return (n + 1u < out_size) ? 0 : -EMSGSIZE;
+}
+
+int ipc_client_map_begin(const char *path, const char *device_node,
+                         int *out_fd)
+{
+    if (path == NULL || device_node == NULL || out_fd == NULL ||
+        device_node[0] != '/') {
+        return -EINVAL;
+    }
+    struct sockaddr_un addr;
+    int rc = fill_addr(&addr, path);
+    if (rc != 0) {
+        return rc;
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -errno;
+    }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int err = errno;
+        close(fd);
+        return -err;
+    }
+    struct timeval tv = { IPC_IO_TIMEOUT_SEC, 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char req[VPAD_IPC_REQ_MAX];
+    int len = snprintf(req, sizeof(req), "map %s\n", device_node);
+    if (len < 0 || (size_t)len >= sizeof(req)) {
+        close(fd);
+        return -ENAMETOOLONG;
+    }
+    rc = write_all(fd, req, (size_t)len);
+    if (rc != 0) {
+        close(fd);
+        return rc;
+    }
+
+    char line[64];
+    rc = read_line(fd, line, sizeof(line));
+    if (rc != 0) {
+        close(fd);
+        return rc;
+    }
+    if (strcmp(line, "ok") == 0) {
+        *out_fd = fd;
+        return 0;
+    }
+    close(fd);
+    if (strcmp(line, "error busy") == 0) {
+        return -EBUSY;
+    }
+    if (strcmp(line, "error cannot-release") == 0) {
+        return -EPERM;
+    }
+    return -EPROTO;
+}
+
+void ipc_client_map_end(int fd)
+{
+    if (fd >= 0) {
+        /* Closing the connection is the lease release signal. */
+        (void)close(fd);
+    }
 }

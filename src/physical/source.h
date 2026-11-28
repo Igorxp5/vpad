@@ -64,6 +64,14 @@ struct source_ops {
                      int16_t *out_id);
     int (*ff_erase)(struct source *src, int16_t effect_id);
     int (*ff_play)(struct source *src, int16_t effect_id, bool on);
+    /* Temporarily releases exclusive access (EVIOCGRAB 0) so another
+     * process - notably `vpad map` - can grab the device, without
+     * closing it or dropping the slot binding; resume() re-grabs and
+     * resyncs the decoded state. Used by the daemon's map-lease
+     * handshake (docs/ARCHITECTURE.md §4.6). Either may be NULL
+     * (dispatcher returns -ENOTSUP). */
+    int (*suspend)(struct source *src);
+    int (*resume)(struct source *src);
     void (*close)(struct source *src);
 };
 
@@ -85,6 +93,11 @@ int source_ff_upload(struct source *src, const struct ff_effect *effect,
                      int16_t *out_id);
 int source_ff_erase(struct source *src, int16_t effect_id);
 int source_ff_play(struct source *src, int16_t effect_id, bool on);
+/* Map-lease helpers (docs/ARCHITECTURE.md §4.6): suspend releases the
+ * exclusive grab without closing the device; resume re-grabs, drains
+ * buffered events and resyncs state. A missing operation is -ENOTSUP. */
+int source_suspend(struct source *src);
+int source_resume(struct source *src);
 void source_close(struct source *src);
 
 /* Fills state with the neutral pose (all zeros). Implemented now. */

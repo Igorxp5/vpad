@@ -468,6 +468,10 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
         "needs a writable /dev/uinput and vpad-fake-source"
     skip "map wizard times out without key presses" \
         "needs a writable /dev/uinput and vpad-fake-source"
+    skip "map wizard releases and re-grabs a daemon-held controller" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "map without the daemon socket reports the exclusive holder" \
+        "needs a writable /dev/uinput and vpad-fake-source"
     skip "sink = kernel falls back to uinput when the node is missing" \
         "needs a writable /dev/uinput"
     skip "sink = kernel keeps pads alive across a daemon restart" \
@@ -994,6 +998,59 @@ else
         bad "map wizard times out without key presses (rc=$rc); log: $(cat "$tmp/maptime.log")"
     fi
     kill -TERM "$fakemap3" 2>/dev/null; wait "$fakemap3" 2>/dev/null
+
+    # Map with the daemon running: the daemon holds the exclusive grab on
+    # the fake source, `map` leases it through the query socket, and the
+    # daemon re-grabs it when the wizard finishes (docs/ARCHITECTURE.md §4.6).
+    printf '[general]\nslots = 4\nsocket = %s\nlog_level = debug\n' \
+        "$tmp/mapsock.sock" > "$tmp/mapd.ini"
+    "$VPAD" --config "$tmp/mapd.ini" >"$tmp/mapd.log" 2>&1 &
+    mapd=$!
+    sleep 0.5
+    # The press sequence starts at 5 s so the daemon binds (and grabs)
+    # before the wizard begins consuming presses.
+    "$FAKE_SRC" --name "vpad CLI Map Lease" --phys vpadm5lease \
+        --duration 60 --press-at 99 --press-seq 5 \
+        >"$tmp/fakemaplease.log" 2>&1 &
+    fakemaplease=$!
+    if wait_log "$tmp/mapd.log" "bound to source 'vpad CLI Map Lease'" 20; then
+        ok "daemon holds the map target before the wizard"
+    else
+        bad "daemon holds the map target before the wizard; log: $(cat "$tmp/mapd.log")"
+    fi
+    "$VPAD" map path:vpadm5lease --profile leaseprof \
+        --config "$tmp/maplease.ini" --socket "$tmp/mapsock.sock" \
+        --input-dir /dev/input --timeout 8 \
+        </dev/null >"$tmp/mapleaserun.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && \
+       grep -qF "the vpad daemon released" "$tmp/mapleaserun.log" && \
+       grep -qF "[profile:leaseprof]" "$tmp/maplease.ini" && \
+       grep -qF "a = BTN_SOUTH" "$tmp/maplease.ini" && \
+       grep -qF "guide = BTN_MODE" "$tmp/maplease.ini"; then
+        ok "map wizard releases and re-grabs a daemon-held controller"
+    else
+        bad "map wizard releases and re-grabs a daemon-held controller (rc=$rc); run log: $(cat "$tmp/mapleaserun.log"); file: $(cat "$tmp/maplease.ini" 2>/dev/null)"
+    fi
+    if wait_log "$tmp/mapd.log" "re-grabbed source" 20; then
+        ok "daemon re-grabs the controller after mapping"
+    else
+        bad "daemon re-grabs the controller after mapping; log: $(cat "$tmp/mapd.log")"
+    fi
+    # Without the daemon socket the same controller is a hard error.
+    "$VPAD" map path:vpadm5lease --config "$tmp/mapleasefail.ini" \
+        --socket none --input-dir /dev/input --timeout 2 \
+        </dev/null >"$tmp/mapleasefail.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 1 ] && \
+       grep -qF "held exclusively by another process" "$tmp/mapleasefail.log" && \
+       [ ! -e "$tmp/mapleasefail.ini" ]; then
+        ok "map without the daemon socket reports the exclusive holder"
+    else
+        bad "map without the daemon socket reports the exclusive holder (rc=$rc); log: $(cat "$tmp/mapleasefail.log")"
+    fi
+    term_pid "$mapd"
+    kill -TERM "$fakemaplease" 2>/dev/null; wait "$fakemaplease" 2>/dev/null
 
     # --- sink = kernel: fallback when the module is absent ----------------------
     printf '[general]\nslots = 1\nsocket = none\nsink = kernel\nsink_path = %s/no-such-vpad-ctl\n' \

@@ -877,3 +877,37 @@ Tests:
   `make test WERROR=1` → TOTAL ran=319 passed=311 skipped=8 failed=0 on a
   fully-permissioned host (the installed `vpad.service` must be stopped
   for the gated suites).
+- 2026-11-28 — **`vpad map` works with the daemon running (map lease).**
+  Bug: a running daemon holds `EVIOCGRAB` on the bound controller, the
+  kernel then delivers its events only to the daemon
+  (`drivers/input/evdev.c`), and `vpad map`'s own grab returned `EBUSY`
+  while the old code only printed a note and polled a device it could
+  never read — so no button ever registered (confirmed live on a GameSir
+  Nova Lite). Fix: a cooperative handshake. New query-socket verb
+  `map <absolute-device-node>` (ARCHITECTURE §4.6): the daemon suspends
+  the named source (`source_ops.suspend`/`resume` added to §3.4; evdev
+  uses the **NULL** `EVIOCGRAB` form — the kernel branches on the ioctl
+  argument being NULL, not `*arg`, so the old `&zero` shape silently
+  *grabbed* — releases the grab, stays suspended and keeps the slot
+  binding) and holds the release as a **lease tied to the client
+  connection**; `ok`/`error busy`/`error cannot-release` replies, one
+  lease at a time, lease torn down on client close/crash/timeout or
+  daemon shutdown. Resume re-grabs with bounded `EBUSY` retries, drains
+  events queued while the client owned the device, resyncs and re-emits
+  state. `vpad map` takes the lease when its grab hits `EBUSY` (and the
+  socket is reachable), retries the grab, and closes the **device fd
+  before the lease socket** so the daemon's re-grab never races a
+  still-held grab; a persistent `EBUSY` (foreign holder such as Steam
+  Input, or `--socket none`) is now a clear fatal error instead of a
+  useless poll loop. `VPAD_IPC_REQ_MAX` 64→256. New/updated tests:
+  `test_ipc.c` (verb parse incl. over-long node; `map` lease
+  release/ok/busy/release-failure/no-ops; lease-event resume; forked
+  `ipc_client_map_begin` round trip + client error mapping),
+  `test_source.c` (suspend/resume dispatchers `-ENOTSUP`/`-EINVAL`,
+  fake-ops success, pipe no-op), and four gated CLI cases (daemon holds
+  the target, wizard releases+re-grabs it end to end, daemon re-grabs
+  after, no-socket `--socket none` reports the exclusive holder).
+  Docs: ARCHITECTURE §3.4/§4.6/§12.1, USAGE §5, RESEARCH §6.4 (corrected
+  grab semantics). Verification: `make test WERROR=1` → TOTAL ran=327
+  passed=319 skipped=8 failed=0 on a fully-permissioned host (installed
+  `vpad.service` stopped for the gated suites).

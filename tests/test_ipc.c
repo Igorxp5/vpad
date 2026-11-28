@@ -94,12 +94,31 @@ static int cmp_snapshot(const struct vpad_status_snapshot *a,
 
 static int test_parse_request(void)
 {
-    EXPECT_EQ_INT(ipc_parse_request("status"), VPAD_IPC_CMD_STATUS);
-    EXPECT_EQ_INT(ipc_parse_request(""), -EINVAL);
-    EXPECT_EQ_INT(ipc_parse_request("STATUS"), -EINVAL);
-    EXPECT_EQ_INT(ipc_parse_request("status extra"), -EINVAL);
-    EXPECT_EQ_INT(ipc_parse_request("bogus"), -EINVAL);
-    EXPECT_EQ_INT(ipc_parse_request(NULL), -EINVAL);
+    struct ipc_request r;
+    EXPECT_EQ_INT(ipc_parse_request("status", &r), 0);
+    EXPECT_EQ_INT(r.cmd, VPAD_IPC_CMD_STATUS);
+    EXPECT_EQ_INT(r.arg[0], '\0');
+
+    EXPECT_EQ_INT(ipc_parse_request("map /dev/input/event3", &r), 0);
+    EXPECT_EQ_INT(r.cmd, VPAD_IPC_CMD_MAP);
+    EXPECT(strcmp(r.arg, "/dev/input/event3") == 0);
+
+    EXPECT_EQ_INT(ipc_parse_request("", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("STATUS", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("status extra", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("bogus", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("map", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("map ", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("map relative", &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request(NULL, &r), -EINVAL);
+    EXPECT_EQ_INT(ipc_parse_request("status", NULL), -EINVAL);
+
+    /* An over-long device node is rejected (arg buffer cap). */
+    char big[VPAD_IPC_ARG_MAX + 32];
+    memcpy(big, "map /", 5u);
+    memset(big + 5, 'a', sizeof(big) - 6u);
+    big[sizeof(big) - 1u] = '\0';
+    EXPECT_EQ_INT(ipc_parse_request(big, &r), -EINVAL);
     return 0;
 }
 
@@ -177,7 +196,7 @@ static int test_status_parse_errors(void)
  * instantly, so the loop just waits for the child to connect. Bounded to
  * avoid an infinite hang on a real bug. Returns 0 when the child got and
  * parsed the expected table. */
-static int served_query_ok(const char *path, const struct ipc_server *srv,
+static int served_query_ok(const char *path, struct ipc_server *srv,
                            const struct vpad_status_snapshot *snap)
 {
     pid_t pid = fork();
@@ -200,7 +219,7 @@ static int served_query_ok(const char *path, const struct ipc_server *srv,
     int status = -1;
     int spins = 0;
     while (waitpid(pid, &status, WNOHANG) == 0) {
-        (void)ipc_server_serve(srv, snap);
+        (void)ipc_server_serve(srv, snap, NULL);
         if (++spins > 50000) {
             kill(pid, SIGKILL);
             waitpid(pid, &status, 0);
@@ -244,12 +263,12 @@ static int test_socket_roundtrip(void)
  * because a liveness-probe connect (from a rejected second daemon) can
  * leave a ghost connection in the accept queue that the next serve()
  * consumes first; the real client is answered on a later pass. */
-static int serve_until_answered(int cfd, const struct ipc_server *srv,
+static int serve_until_answered(int cfd, struct ipc_server *srv,
                                 const struct vpad_status_snapshot *snap,
                                 char *buf, size_t buf_size)
 {
     for (int spin = 0; spin < 50000; spin++) {
-        (void)ipc_server_serve(srv, snap);
+        (void)ipc_server_serve(srv, snap, NULL);
         ssize_t r = recv(cfd, buf, buf_size - 1u, MSG_DONTWAIT);
         if (r > 0) {
             buf[r] = '\0';
@@ -335,7 +354,7 @@ static int test_socket_errors(void)
     EXPECT_EQ_INT(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)), 0);
     EXPECT(write(cfd, "stat", 4) == 4);
     close(cfd);
-    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap), 0);
+    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap, NULL), 0);
 
     EXPECT_EQ_INT(served_query_ok(path, &srv, &snap), 0);
 
@@ -382,6 +401,240 @@ static int test_path_limits(void)
     return 0;
 }
 
+/* --- map lease (docs/ARCHITECTURE.md §4.6) --------------------------------- */
+
+static int map_release_calls;
+static int map_resume_calls;
+static char map_last_path[256];
+
+static int map_release_ok(void *ctx, const char *path)
+{
+    (void)ctx;
+    map_release_calls++;
+    snprintf(map_last_path, sizeof(map_last_path), "%s", path);
+    return 0;
+}
+
+static int map_release_fail(void *ctx, const char *path)
+{
+    (void)ctx;
+    (void)path;
+    return -EIO;
+}
+
+static void map_resume(void *ctx, const char *path)
+{
+    (void)ctx;
+    map_resume_calls++;
+    snprintf(map_last_path, sizeof(map_last_path), "%s", path);
+}
+
+static void map_ops_reset(struct ipc_map_ops *ops, int (*release)(void *,
+                                                                 const char *))
+{
+    map_release_calls = 0;
+    map_resume_calls = 0;
+    map_last_path[0] = '\0';
+    memset(ops, 0, sizeof(*ops));
+    ops->release = release;
+    ops->resume = map_resume;
+    ops->ctx = NULL;
+}
+
+static int connect_unix(const char *path)
+{
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, strlen(path) + 1u);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int test_map_lease(void)
+{
+    char dir[] = "/tmp/opencode/vpad-ipc-XXXXXX";
+    if (make_tmpdir(dir, sizeof(dir)) != 0) {
+        SKIP("cannot create a temp directory");
+    }
+    char path[256];
+    sock_path(path, sizeof(path), dir, "map.sock");
+
+    struct vpad_status_snapshot snap;
+    make_snapshot(&snap);
+
+    struct ipc_server srv;
+    EXPECT_EQ_INT(ipc_server_open(&srv, path), 0);
+    EXPECT_EQ_INT(ipc_server_lease_fd(&srv), -1);
+
+    struct ipc_map_ops ops;
+    map_ops_reset(&ops, map_release_ok);
+
+    int cfd = connect_unix(path);
+    EXPECT(cfd >= 0);
+    EXPECT(write(cfd, "map /dev/input/eventX\n", 22) == 22);
+
+    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap, &ops), 1);
+    EXPECT_EQ_INT(map_release_calls, 1);
+    EXPECT(strcmp(map_last_path, "/dev/input/eventX") == 0);
+    EXPECT(ipc_server_lease_fd(&srv) >= 0);
+
+    char reply[32];
+    ssize_t r = recv(cfd, reply, sizeof(reply) - 1u, 0);
+    EXPECT(r > 0);
+    reply[(r > 0) ? (size_t)r : 0u] = '\0';
+    EXPECT(strcmp(reply, "ok\n") == 0);
+
+    /* A second concurrent map is refused while the lease is held. */
+    int cfd2 = connect_unix(path);
+    EXPECT(cfd2 >= 0);
+    EXPECT(write(cfd2, "map /dev/input/eventY\n", 22) == 22);
+    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap, &ops), 0);
+    char reply2[64];
+    ssize_t r2 = recv(cfd2, reply2, sizeof(reply2) - 1u, 0);
+    EXPECT(r2 > 0);
+    reply2[(r2 > 0) ? (size_t)r2 : 0u] = '\0';
+    EXPECT(strstr(reply2, "error busy") != NULL);
+    close(cfd2);
+
+    /* The lease ends when the client closes: resume runs, fd freed. */
+    close(cfd);
+    EXPECT_EQ_INT(ipc_server_lease_event(&srv, &ops), 0);
+    EXPECT_EQ_INT(map_resume_calls, 1);
+    EXPECT(strcmp(map_last_path, "/dev/input/eventX") == 0);
+    EXPECT_EQ_INT(ipc_server_lease_fd(&srv), -1);
+
+    /* A status query still works after a lease cycle. */
+    EXPECT_EQ_INT(served_query_ok(path, &srv, &snap), 0);
+
+    ipc_server_close(&srv);
+    rmdir(dir);
+    return 0;
+}
+
+static int test_map_release_failure(void)
+{
+    char dir[] = "/tmp/opencode/vpad-ipc-XXXXXX";
+    if (make_tmpdir(dir, sizeof(dir)) != 0) {
+        SKIP("cannot create a temp directory");
+    }
+    char path[256];
+    sock_path(path, sizeof(path), dir, "fail.sock");
+
+    struct vpad_status_snapshot snap;
+    make_snapshot(&snap);
+
+    struct ipc_server srv;
+    EXPECT_EQ_INT(ipc_server_open(&srv, path), 0);
+
+    struct ipc_map_ops ops;
+    map_ops_reset(&ops, map_release_fail);
+
+    int cfd = connect_unix(path);
+    EXPECT(cfd >= 0);
+    EXPECT(write(cfd, "map /dev/input/eventZ\n", 22) == 22);
+    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap, &ops), 0);
+    char reply[64];
+    ssize_t r = recv(cfd, reply, sizeof(reply) - 1u, 0);
+    EXPECT(r > 0);
+    reply[(r > 0) ? (size_t)r : 0u] = '\0';
+    EXPECT(strstr(reply, "error cannot-release") != NULL);
+    EXPECT_EQ_INT(ipc_server_lease_fd(&srv), -1);
+    close(cfd);
+
+    /* A `map` request without map ops is a bad request. */
+    int cfd3 = connect_unix(path);
+    EXPECT(cfd3 >= 0);
+    EXPECT(write(cfd3, "map /dev/input/eventZ\n", 22) == 22);
+    EXPECT_EQ_INT(ipc_server_serve(&srv, &snap, NULL), 0);
+    r = recv(cfd3, reply, sizeof(reply) - 1u, 0);
+    EXPECT(r > 0);
+    reply[(r > 0) ? (size_t)r : 0u] = '\0';
+    EXPECT(strstr(reply, "error bad-request") != NULL);
+    close(cfd3);
+
+    ipc_server_close(&srv);
+    rmdir(dir);
+    return 0;
+}
+
+/* Drives the client helper end to end: a forked child takes the lease and
+ * holds it until the parent signals, then closes it. */
+static int test_map_client_helper(void)
+{
+    char dir[] = "/tmp/opencode/vpad-ipc-XXXXXX";
+    if (make_tmpdir(dir, sizeof(dir)) != 0) {
+        SKIP("cannot create a temp directory");
+    }
+    char path[256];
+    sock_path(path, sizeof(path), dir, "client.sock");
+
+    struct vpad_status_snapshot snap;
+    make_snapshot(&snap);
+
+    struct ipc_server srv;
+    EXPECT_EQ_INT(ipc_server_open(&srv, path), 0);
+
+    struct ipc_map_ops ops;
+    map_ops_reset(&ops, map_release_ok);
+
+    int go[2];
+    EXPECT_EQ_INT(pipe(go), 0);
+    pid_t pid = fork();
+    EXPECT(pid >= 0);
+    if (pid == 0) {
+        close(go[1]);
+        int lfd = -1;
+        if (ipc_client_map_begin(path, "/dev/input/eventQ", &lfd) != 0) {
+            _exit(1);
+        }
+        char c;
+        (void)read(go[0], &c, 1);           /* wait for the parent */
+        ipc_client_map_end(lfd);
+        _exit(0);
+    }
+    close(go[0]);
+
+    bool leased = false;
+    int status = -1;
+    for (int spin = 0; spin < 50000 && !leased; spin++) {
+        if (ipc_server_serve(&srv, &snap, &ops) == 1) {
+            leased = true;
+        }
+    }
+    EXPECT(leased);
+    EXPECT_EQ_INT(ipc_server_lease_fd(&srv) >= 0, 1);
+    EXPECT_EQ_INT(map_release_calls, 1);
+
+    EXPECT(write(go[1], "x", 1) == 1);
+    close(go[1]);
+    EXPECT(waitpid(pid, &status, 0) == pid);
+    EXPECT(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    EXPECT_EQ_INT(ipc_server_lease_event(&srv, &ops), 0);
+    EXPECT_EQ_INT(map_resume_calls, 1);
+
+    /* Client-side error mapping: no daemon */
+    int lfd = -123;
+    EXPECT(ipc_client_map_begin(path, "not-absolute", &lfd) == -EINVAL);
+    EXPECT_EQ_INT(lfd, -123);
+    char missing[256];
+    sock_path(missing, sizeof(missing), dir, "nope.sock");
+    EXPECT_EQ_INT(ipc_client_map_begin(missing, "/dev/input/eventQ", &lfd),
+                  -ENOENT);
+
+    ipc_server_close(&srv);
+    rmdir(dir);
+    return 0;
+}
+
 void suite_ipc(void)
 {
     RUN(test_parse_request);
@@ -392,4 +645,7 @@ void suite_ipc(void)
     RUN(test_socket_errors);
     RUN(test_socket_nonsocket_leftover);
     RUN(test_path_limits);
+    RUN(test_map_lease);
+    RUN(test_map_release_failure);
+    RUN(test_map_client_helper);
 }

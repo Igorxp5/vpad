@@ -231,6 +231,18 @@ vpad list
 
 `vpad map` without a device key maps the single connected candidate.
 
+The daemon may stay running while you map. `vpad map` takes exclusive
+access of the controller, which needs the daemon to let go of the grab
+it holds on a bound pad: when the query socket is reachable (§8) the
+wizard asks the daemon to release the controller for the session and the
+daemon re-grabs it as soon as mapping ends. If a *different* program
+holds the controller exclusively — most often **Steam Input** — the
+wizard cannot read any press and stops with a clear error naming the
+holder's device path. Disable Steam Input for that controller (or close
+the program) and run `vpad map` again; `vpad doctor` reports Steam Input
+pads. The same error appears when the socket is disabled
+(`socket = none`) and the daemon itself still holds the grab.
+
 ## 6. Status: `list`
 
 ```sh

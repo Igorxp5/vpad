@@ -83,11 +83,12 @@ enum ep_tag {
     EP_IPC = 2,                          /* daemon query socket listener */
     EP_SOURCE = 3,                       /* EP_SOURCE + source index */
     EP_SLOT = 3 + VPAD_MAX_SOURCES,      /* EP_SLOT + slot index (FF control) */
+    EP_LEASE = 3 + VPAD_MAX_SOURCES + VPAD_MAX_SLOTS, /* map lease conn */
 };
 
 /* Upper bound on registered epoll fds: signal + hotplug + ipc + sources +
- * slot FF control fds. */
-#define VPAD_EPOLL_FDS (3u + VPAD_MAX_SOURCES + VPAD_MAX_SLOTS)
+ * slot FF control fds + one map-lease connection. */
+#define VPAD_EPOLL_FDS (4u + VPAD_MAX_SOURCES + VPAD_MAX_SLOTS)
 
 /* Daemon context: the only mutable runtime state (AGENTS.md: no globals
  * outside the daemon context). */
@@ -97,6 +98,10 @@ struct daemon_ctx {
     struct hotplug hotplug;
     struct source_evdev sources[VPAD_MAX_SOURCES];
     bool source_active[VPAD_MAX_SOURCES];
+    /* True while a `vpad map` lease has released a source's exclusive
+     * grab (docs/ARCHITECTURE.md §4.6): its events must not be forwarded
+     * until the lease ends. */
+    bool source_suspended[VPAD_MAX_SOURCES];
     struct gamepad_state last_emitted[VPAD_MAX_SOURCES];
     /* Fixed table of config-loaded profiles, one scratch slot per source
      * index: no heap allocation in the event hot path. */
@@ -105,6 +110,7 @@ struct daemon_ctx {
      * unit has no usable identity source; served to `vpad list` (§4.6). */
     char source_key[VPAD_MAX_SOURCES][VPAD_IDENTITY_KEY_MAX];
     struct ipc_server ipc;               /* daemon query socket (§4.6) */
+    struct ipc_map_ops map_ops;          /* map-lease callbacks (§4.6) */
     bool ipc_active;
     const struct vpad_config *cfg;
     const char *uinput_path;               /* NULL = /dev/uinput */
@@ -230,8 +236,58 @@ static void close_source(struct daemon_ctx *ctx, int ep_fd, unsigned int i)
     }
     source_close(src);
     ctx->source_active[i] = false;
+    ctx->source_suspended[i] = false;
     ctx->source_key[i][0] = '\0';
     gamepad_state_neutral(&ctx->last_emitted[i]);
+}
+
+/* --- map lease (docs/ARCHITECTURE.md §4.6) ---------------------------------- */
+
+/* `vpad map` asked the daemon to release the exclusive grab on the source
+ * at `path` so the wizard can read it. The slot binding is kept; only
+ * exclusive access and event forwarding are paused. */
+static int daemon_map_release(void *vctx, const char *path)
+{
+    struct daemon_ctx *ctx = vctx;
+    int i = source_find_by_path(ctx, path);
+    if (i < 0) {
+        return 0;                        /* nothing bound there to release */
+    }
+    int rc = source_suspend(&ctx->sources[(unsigned)i].base);
+    if (rc != 0 && rc != -ENOTSUP) {
+        return rc;
+    }
+    ctx->source_suspended[(unsigned)i] = true;
+    return 0;
+}
+
+/* The lease ended (the map client closed the connection): re-grab the
+ * source and publish the resynced state. */
+static void daemon_map_resume(void *vctx, const char *path)
+{
+    struct daemon_ctx *ctx = vctx;
+    int i = source_find_by_path(ctx, path);
+    if (i < 0) {
+        return;
+    }
+    unsigned int idx = (unsigned int)i;
+    ctx->source_suspended[idx] = false;
+    int rc = source_resume(&ctx->sources[idx].base);
+    if (rc != 0 && rc != -ENOTSUP) {
+        log_warn("resuming source '%s' after mapping failed: %s",
+                 ctx->sources[idx].base.path, strerror(-rc));
+    }
+
+    /* Re-advertise the current physical state (the source may still be
+     * holding buttons the wizard saw). */
+    int slot = slot_find_by_source(&ctx->slots, &ctx->sources[idx].base);
+    if (slot < 0) {
+        return;
+    }
+    const struct gamepad_state *state = &ctx->sources[idx].base.state;
+    if (slot_emit_state(&ctx->slots, (uint32_t)slot + 1u, state) == 0) {
+        ctx->last_emitted[idx] = *state;
+    }
 }
 
 /* udev applies node ownership and permissions asynchronously after the
@@ -395,6 +451,11 @@ static void on_source_readable(struct daemon_ctx *ctx, int ep_fd,
 {
     struct source *src = &ctx->sources[i].base;
     struct gamepad_state state;
+
+    if (ctx->source_suspended[i]) {
+        /* A `vpad map` lease owns the device: never forward its events. */
+        return;
+    }
 
     int rc = source_read(src, &state);
     if (rc == -EAGAIN) {
@@ -595,6 +656,11 @@ static int run_event_loop(struct daemon_ctx *ctx)
         }
     }
 
+    /* Map-lease callbacks for `vpad map` (docs/ARCHITECTURE.md §4.6). */
+    ctx->map_ops.release = daemon_map_release;
+    ctx->map_ops.resume = daemon_map_resume;
+    ctx->map_ops.ctx = ctx;
+
     int exit_code = 0;
     for (;;) {
         struct epoll_event events[VPAD_EPOLL_FDS];
@@ -632,11 +698,38 @@ static int run_event_loop(struct daemon_ctx *ctx)
                  * listen backlog and are served sequentially. */
                 struct vpad_status_snapshot snap;
                 build_status_snapshot(ctx, &snap);
-                int rc = ipc_server_serve(&ctx->ipc, &snap);
+                int rc = ipc_server_serve(&ctx->ipc, &snap, &ctx->map_ops);
                 if (rc < 0) {
                     log_warn("serving a query socket client failed: %s",
                              strerror(-rc));
+                } else if (rc == 1) {
+                    /* A `vpad map` lease released a source: watch the
+                     * connection so the source is re-grabbed when the
+                     * client goes away. */
+                    int lfd = ipc_server_lease_fd(&ctx->ipc);
+                    struct epoll_event lev;
+                    memset(&lev, 0, sizeof(lev));
+                    lev.events = (uint32_t)(EPOLLIN | EPOLLRDHUP);
+                    lev.data.u32 = (uint32_t)EP_LEASE;
+                    if (lfd < 0 ||
+                        epoll_ctl(ep_fd, EPOLL_CTL_ADD, lfd, &lev) != 0) {
+                        log_warn("registering the map lease with epoll "
+                                 "failed: %s", strerror(errno));
+                        (void)ipc_server_lease_event(&ctx->ipc,
+                                                     &ctx->map_ops);
+                    }
                 }
+                continue;
+            }
+            if (tag == (uint32_t)EP_LEASE) {
+                int lfd = ipc_server_lease_fd(&ctx->ipc);
+                if (lfd >= 0 &&
+                    epoll_ctl(ep_fd, EPOLL_CTL_DEL, lfd, NULL) != 0 &&
+                    errno != ENOENT) {
+                    log_warn("removing the map lease from epoll failed: %s",
+                             strerror(errno));
+                }
+                (void)ipc_server_lease_event(&ctx->ipc, &ctx->map_ops);
                 continue;
             }
             if (tag >= (uint32_t)EP_SOURCE &&
@@ -1645,10 +1738,46 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                         "'input' group?)\n", cand[0].path, strerror(errno));
         return 1;
     }
-    if (ioctl(fd, EVIOCGRAB, 1) != 0 && errno != ENOTTY) {
-        printf("note: could not take exclusive access of '%s': %s; the "
-               "daemon may also see your presses\n", cand[0].path,
-               strerror(errno));
+
+    /* Ask the running daemon to release its exclusive grab so the wizard
+     * can read the device. The lease is held for the whole session and
+     * released by closing the connection (docs/ARCHITECTURE.md §4.6). */
+    int lease_fd = -1;
+    bool grabbed = (ioctl(fd, EVIOCGRAB, 1) == 0);
+    int grab_err = grabbed ? 0 : errno;
+    if (!grabbed && grab_err == EBUSY && !cfg->socket_disabled &&
+        cfg->socket_path[0] != '\0') {
+        int lrc = ipc_client_map_begin(cfg->socket_path, cand[0].path,
+                                       &lease_fd);
+        if (lrc == 0) {
+            grabbed = (ioctl(fd, EVIOCGRAB, 1) == 0);
+            if (grabbed) {
+                printf("note: the vpad daemon released '%s' for mapping\n",
+                       cand[0].path);
+            } else {
+                grab_err = errno;
+            }
+        } else if (lrc == -EBUSY) {
+            fprintf(stderr, "vpad: another 'vpad map' session is already "
+                            "mapping a controller; retry when it finishes\n");
+            close(fd);
+            return 1;
+        }
+        /* -ENOENT/-ECONNREFUSED: no daemon; anything else: the daemon is
+         * not the holder. Fall through to the clear error below. */
+    }
+    if (!grabbed && grab_err == EBUSY) {
+        ipc_client_map_end(lease_fd);
+        fprintf(stderr, "vpad: '%s' is already held exclusively by another "
+                        "process (the vpad daemon, Steam Input, or another "
+                        "app): stop it and retry\n", cand[0].path);
+        close(fd);
+        return 1;
+    }
+    if (!grabbed && grab_err != ENOTTY) {
+        printf("note: could not take exclusive access of '%s': %s; presses "
+               "may be seen by other processes too\n", cand[0].path,
+               strerror(grab_err));
     }
 
     struct vpad_wizard wiz;
@@ -1698,6 +1827,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                 }
                 fprintf(stderr, "vpad: poll failed: %s\n", strerror(errno));
                 close(fd);
+                ipc_client_map_end(lease_fd);
                 return 1;
             }
             if (pr == 0) {
@@ -1705,6 +1835,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                                 "cancelling without writing any "
                                 "configuration\n", timeout_s, cand[0].name);
                 close(fd);
+                ipc_client_map_end(lease_fd);
                 return 1;
             }
             if (npfd == 2u && (pfd[1].revents & POLLIN) != 0) {
@@ -1739,6 +1870,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                     fprintf(stderr, "vpad: lost '%s' while mapping: "
                                     "cancelling\n", cand[0].path);
                     close(fd);
+                    ipc_client_map_end(lease_fd);
                     return 1;
                 }
                 const char *sym = mapping_code_name(press.ev_type,
@@ -1787,6 +1919,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
             fprintf(stderr, "vpad: wizard cancelled: no configuration "
                             "written\n");
             close(fd);
+            ipc_client_map_end(lease_fd);
             return 1;
         }
         if (rolled_back) {
@@ -1799,7 +1932,11 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
             printf("     -> skipped\n");
         }
     }
+    /* Mapping is done. Drop our own grab *before* ending the lease: the
+     * daemon re-grabs the source as soon as the lease connection closes,
+     * and that grab must not race our still-held EVIOCGRAB. */
     close(fd);
+    ipc_client_map_end(lease_fd);
 
     char target[VPAD_CONFIG_PATH_MAX];
     if (cli_config_target(cfg, cli_path, target) != 0) {
