@@ -166,9 +166,10 @@ PCSX2; SteamOS/Steam Deck user service.
 
 ## M5 — Multi-slot, policies, persistence and profile CLI (post-v1)
 
-Status: **in progress** — the multi-slot/policy items and the attach/map
-profile CLI are complete (2026-11-28); the persistence kernel sink and
-`docs/USAGE.md` are not started.
+Status: **in progress** — the multi-slot/policy items, the attach/map
+profile CLI and the persistence kernel sink with `docs/USAGE.md` are
+complete (2026-11-28). The milestone stays open only for the manual
+test matrix below.
 
 Re-scoped 2026-11-20 (user direction): this milestone contains **only** the
 items below. The DSU server and the `uhid` output backend were dropped from
@@ -178,7 +179,7 @@ M5 and moved to the backlog.
 - [x] `sticky` and `fixed` policies using the same `policy_ops` interface:
   `auto_bind = sticky|fixed` becomes live at runtime, and `slot =` in
   `[device "..."]` sections becomes effective (it is already parsed).
-- Persistence of the virtual pads across daemon restarts via a small
+- [x] Persistence of the virtual pads across daemon restarts via a small
   kernel sink. This **explicitly reopens** the "userspace `uinput` only"
   decision (RESEARCH §7.3): the module only owns persistent virtual
   devices and accepts events from the daemon; policy, mapping and the FF
@@ -196,7 +197,7 @@ M5 and moved to the backlog.
     on the physical controller**, records the pressed evdev code (with
     skip/`none` support), then writes the `[profile:...]` section and the
     `[device "..."]` attach.
-- `docs/USAGE.md`: user-facing guide to vpad (install, permissions,
+- [x] `docs/USAGE.md`: user-facing guide to vpad (install, permissions,
   configuration, policies, and a walkthrough showcasing the CLI commands
   above). `README.md` gains a pointer to `docs/USAGE.md` as the detailed
   reference.
@@ -680,3 +681,47 @@ Tests:
   skipped=1 failed=0. Docs updated: ARCHITECTURE §3.3 (config_edit,
   wizard modules), §8 (attach/map/editor contracts), §12.1/§12.2; PLAN
   M5 checklist.
+- 2026-11-28 — **M5 phase 3 complete: persistence kernel sink + user
+  guide (last of the M5 items).** Delivered: `kernel/vpad_ctl.c` +
+  `kernel/vpad_ctl_uapi.h` + `kernel/Makefile` (module `vpad_ctl`,
+  control node `/dev/vpad-ctl`, class `vpad_ctl`, module param
+  `max_devices` default 16): owns persistent input devices, forwards
+  events, re-adopts on exact identity+capability match (else `-EEXIST`),
+  routes pad-side FF requests to the owning file and back; fixed-size
+  440-byte records, static-asserted on both sides; builds warning-clean
+  against the host kernel headers via the new `make kernel` target
+  (clear failure without headers; `make test` builds it non-fatally).
+  Userspace backend `src/virtual/sink_kernel.{c,h}` on the same
+  `sink_ops`: CREATE/CREATE_RESULT handshake with a 5 s poll-bounded
+  wait, EMIT as one buttons+axes+SYN batch (stack buffer, no hot-path
+  heap), `sink_service_ff` draining FF_REQUEST records through the §5.5
+  bridge, destroy = detach only (pads stay alive). Config: `[general]
+  sink = uinput|kernel` (default uinput) and `sink_path` (absolute,
+  ≤107 chars); `run_daemon` logs the node error and falls back to
+  uinput when the module node is unusable; `vpad doctor` reports a
+  missing/inaccessible node as a problem only with `sink = kernel`
+  (uinput-missing becomes a note there); `--check-config` prints
+  `sink =`. The daemon ignores SIGPIPE so a vanished pad node cannot
+  kill it. Packaging: `packaging/99-vpad-ctl.rules` (GROUP=vpad
+  MODE=0660, installed/uninstalled with the rest, shipped in the RPM
+  `%files`), example config documents both keys, dist tarball ships
+  `kernel/`. New tests: test_sink.c +7 kernel-sink cases over a
+  socketpair seam (`sink_kernel_create_on_fd`: handshake contents,
+  reuse flag, `-EEXIST` refusal, batch layout, no DESTROY on destroy,
+  `-EPIPE` dead node, FF upload round trip through the real bridge);
+  test_config.c +1 (`sink`/`sink_path` parse, defaults, helpers, print
+  line); CLI suite: 4 config checks, the uinput-fallback runtime test,
+  3 module-gated runtime tests (persistence across restart, re-adopt
+  log, FF round trip through the module; skip unless `/dev/vpad-ctl` is
+  accessible) and 2 doc tests asserting `docs/USAGE.md` documents every
+  subcommand/key and is linked from `README.md`. Docs: new
+  `docs/USAGE.md` (install, permissions, config, policies, CLI
+  walkthrough, kernel sink, Steam notes), README pointer, ARCHITECTURE
+  §4.2/§4.5 (new keys), §5.3 (lifetime), new §5.6 (kernel sink
+  contract), §10.1 (new rule), §12.1/§12.2 (coverage), §12.4 (doctor
+  checks); RESEARCH §7.3 (implemented) + new §7.5 (verified kernel API
+  facts for this host: no `ff_operations`, `ff_device` field assignment,
+  single-arg `class_create`, `__u16` direction/length).
+  Verification: `make test WERROR=1` → TOTAL ran=286 passed=282
+  skipped=4 failed=0 (skips: the 3 module-gated kernel-sink runtime
+  tests without a loaded `vpad_ctl`, plus the standing SDL-probe gate).

@@ -529,7 +529,37 @@ Update (2026-11-20, user-directed): persistence across daemon restarts is now a
 scheduled requirement (PLAN.md M5), so the sketched small kernel sink is the
 chosen shape for that milestone. It stays a narrow device-owning sink; policy,
 mapping and the FF bridge remain in userspace, and uinput remains the default
-backend.
+backend. Implemented 2026-11-28 as `kernel/vpad_ctl.c` + the
+`sink_kernel` backend (ARCHITECTURE §5.6).
+
+### 7.5 Kernel-side API facts for the vpad_ctl sink
+
+Verified by compiling `kernel/vpad_ctl.c` warning-clean against this
+host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
+
+- `ff_operations` (and `ff_ops`) do **not** exist on this kernel, and
+  `<linux/input/ff.h>` is not exported to modules. The FF callbacks are
+  assigned field-by-field into the `ff_device` obtained from
+  `input_ff_create(dev, effects_max)`: `ff_dev->upload`, `ff_dev->erase`
+  and `ff_dev->playback(idev, effect_id, value)` (value != 0 starts,
+  0 stops). `struct ff_effect.direction` is `__u16` and
+  `effect.replay.length` is `__u16` — the uapi FF record widens them to
+  `__u32` fields explicitly rather than assuming layout.
+- `class_create("name")` takes a single argument on this kernel (the
+  two-argument `THIS_MODULE` form is gone).
+- `input_allocate_device()` + `input_register_device()` devices created
+  from a module survive the process that feeds them: device ownership
+  belongs to the module's lifetime, which is exactly the persistence
+  property M5 requires; `input_unregister_device()` on module unload or
+  explicit DESTROY is the only removal path.
+- `alloc_chrdev_region()` + `cdev_add()` + `class_create()` produce the
+  `/dev/vpad-ctl` node; udev matches it on `SUBSYSTEM=="vpad_ctl"`
+  (the class name) and `KERNEL=="vpad-ctl"`.
+- A blocking `read()` on the control fd with data pending from
+  `kernel_read`-side queues (per-file list + `poll` returning
+  `EPOLLIN | POLLRDNORM`) behaves like a socket stream: userspace
+  `poll()` + fixed-size 440-byte record reads round-trip cleanly, which
+  is what the `sink_kernel` backend's create-wait and FF drain rely on.
 
 ### 7.4 uhid as a future option
 

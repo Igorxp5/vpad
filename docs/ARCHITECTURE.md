@@ -420,6 +420,8 @@ slots = 1                  # 1..16 virtual pads
 log_level = info           # error|warn|info|debug|trace
 # auto_bind = first-free   # first-free|sticky|fixed (§6.2)
 # grab_failed = skip       # skip|continue (§8.2)
+# sink = uinput            # uinput|kernel — persistent pads via vpad_ctl (§5.6)
+# sink_path = /dev/vpad-ctl  # control-node override for the chosen sink
 
 [slot1]
 bind = first-free
@@ -578,7 +580,11 @@ Pinned down in the config implementation (`src/config/config.c`, `src/virtual/id
   (`error|warn|info|debug|trace`), `auto_bind`
   (`first-free|sticky|fixed`, all live, §6.2), `grab_failed`
   (`skip|continue`, §8.2), `socket` (absolute path with at most 107
-  characters or `none`; daemon query socket, §4.6).
+  characters or `none`; daemon query socket, §4.6), `sink`
+  (`uinput|kernel`, kernel sink §5.6, default `uinput`), `sink_path`
+  (absolute device-node path with at most 107 characters; backend
+  control node override, default `/dev/uinput` or `/dev/vpad-ctl`
+  depending on `sink`).
 - Accepted keys in `[slotN]`: `bind` (parsed; warns when set to a
   non-default value because per-slot policies are not effective yet —
   `auto_bind` selects the policy for all slots), `profile`.
@@ -602,7 +608,7 @@ Pinned down in the config implementation (`src/config/config.c`, `src/virtual/id
   counter and shown by `vpad --check-config`) without failing.
 - `vpad --check-config` and `vpad list` print the resolved path (or
   `config file: none (built-in defaults)`), then `slots`, `log_level`,
-  `auto_bind`, `grab_failed`, the effective query socket
+  `auto_bind`, `grab_failed`, `sink`, the effective query socket
   (`query socket = <path>` or `(disabled)`, §4.6), one line per slot with
   effective bind/profile, the declared profiles with their match tokens
   and mapped control counts, the built-in profile names, the device
@@ -736,10 +742,9 @@ consumers apply their own. `ff_effects_max = 16`.
 - Keep them alive for the daemon lifetime.
 - On physical disconnect, emit neutral state and keep the virtual pad.
 - Do not destroy/recreate individual pads during normal operation.
-- On daemon exit, destroy pads cleanly with `UI_DEV_DESTROY`.
-- Future work (M5, see PLAN.md): a small kernel-sink backend behind
-  `sink_ops` will keep the pads alive across daemon restarts; today every
-  backend destroys them at exit.
+- On daemon exit with the default `uinput` sink, destroy pads cleanly
+  with `UI_DEV_DESTROY`. With the optional kernel sink (§5.6) the pads
+  outlive the daemon: exit only detaches from them.
 
 ### 5.4 uinput implementation notes
 
@@ -860,6 +865,68 @@ Binding lifecycle:
 - With no bound source, uploads are still acknowledged and held
   pad-side without a physical counterpart (`n_degraded`), so plays and
   erases stay consistent until a source is bound.
+
+### 5.6 Kernel sink implementation notes (M5, implemented)
+
+Optional backend that keeps the virtual pads alive across daemon
+restarts (`docs/PLAN.md` M5, decision `docs/RESEARCH.md` §7.3). Selected
+by `[general] sink = kernel` (§4.5); `uinput` remains the default and the
+module is never required for normal operation.
+
+Components:
+
+- `kernel/vpad_ctl.c` (+ `kernel/Makefile`, built by `make kernel`,
+  skipped non-fatally by `make test` when no kernel headers are
+  installed): a small module exposing the char device `/dev/vpad-ctl`
+  (class `vpad_ctl`, udev rule `99-vpad-ctl.rules`: GROUP=vpad
+  MODE=0660). It owns only the persistent input devices (module param
+  `max_devices`, default 16) and forwards events; policy, mapping and
+  the FF bridge stay in userspace.
+- `src/virtual/sink_kernel.{c,h}`: the userspace `sink_backend` speaking
+  the module's protocol. The capability tables are byte-identical to
+  `sink_uinput.c` — required for re-adoption identity matching.
+
+ABI: fixed-size records of `VPAD_CTL_RECORD_SIZE` (440) bytes over the
+control fd, shared through `kernel/vpad_ctl_uapi.h` with static asserts
+on both sides. One `open()` is one sink session. Record types:
+user→kernel `CREATE` (declare/adopt a slot's pad with its full
+capability description), `DESTROY` (explicitly remove a pad), `EMIT`
+(one `input_event` for a slot; the backend batches a state as
+buttons + axes + `SYN_REPORT`), `FF_REPLY` (answer one queued FF
+request); kernel→user `CREATE_RESULT` (accepted/refused, `reused` flag)
+and `FF_REQUEST` (upload/erase/play from an application on the pad).
+
+Semantics:
+
+- Persistence: neither daemon exit nor `sink_destroy` removes a pad —
+  destroy only detaches (logged as "stays alive"); only an explicit
+  `DESTROY` record or module unload removes pads.
+- Re-adoption: `CREATE` with an identity (name/vendor/product/version)
+  and capability set exactly matching a held pad adopts it
+  (`CREATE_RESULT.reused = 1`, logged as "re-adopted"); any mismatch is
+  refused with `-EEXIST` and the daemon falls back to uinput with a
+  logged error for the whole run. The most recent `CREATE` of a slot
+  owns its FF routing.
+- FF: `FF_REQUEST`s are queued per-file and never block the kernel; the
+  daemon drains them from the event loop (`sink_service_ff`, polled,
+  dispatched to the §5.5 bridge, answered with `FF_REPLY`). Requests
+  for a slot with no attached owner are dropped.
+- `create` performs the `CREATE`/`CREATE_RESULT` handshake bounded by a
+  5 s poll timeout; a wedged or hung-up module can never hang the
+  daemon. EMIT write failures (`-EPIPE` when the module vanishes) are
+  logged; SIGPIPE is ignored by the daemon so a vanished pad node cannot
+  kill it (§5.4).
+- Backend selection in `run_daemon`: `sink = kernel` opens `sink_path`
+  (default `/dev/vpad-ctl`); on any failure the daemon logs an error
+  naming the node and falls back to the uinput backend. `vpad doctor`
+  reports a missing/inaccessible node as a problem only when
+  `sink = kernel` (§12.4).
+
+Tests: the backend is unit-tested end to end over a socketpair seam
+(`sink_kernel_create_on_fd`, no module or root needed) covering the
+handshake, refused `-EEXIST`, batch contents, `-EPIPE` on a dead node
+and the FF upload round trip; the runtime persistence/re-adopt/FF tests
+in `tests/run_cli_tests.sh` skip unless `/dev/vpad-ctl` is accessible.
 
 ## 6. Slot and binding policy
 
@@ -1173,6 +1240,17 @@ SUBSYSTEM=="input", ATTRS{name}=="vpad Slot *", ENV{ID_INPUT_JOYSTICK}="1"
   permissions.
 - `/dev/uinput` is never made world-writable.
 
+`packaging/99-vpad-ctl.rules` (installed next to the other rule) grants
+the same group access to the optional kernel sink's control node
+(§5.6):
+
+```udev
+KERNEL=="vpad-ctl", SUBSYSTEM="vpad_ctl", GROUP="vpad", MODE="0660"
+```
+
+It only matters when `sink = kernel`; with the default backend the node
+does not exist and the rule matches nothing.
+
 A host `make install` (empty `DESTDIR`) runs `systemd-sysusers` for the
 shipped fragment, reloads the udev rules and retriggers both the input
 subsystem and the `/dev/uinput` node itself (`udevadm trigger
@@ -1289,10 +1367,11 @@ No hardware required:
 
 - config path resolution and precedence;
 - INI parsing, defaults, unknown keys, invalid values, line numbers
-  (including the `grab_failed` key and the `[profile:...]` body
-  validation: control names, symbolic evdev codes, lists, `none`, hat
-  polarity rules, per-axis/per-trigger options, duplicate-code and
-  range errors, built-in shadowing);
+  (including the `grab_failed` key, the `sink`/`sink_path` keys with
+  their helpers and the `--check-config` `sink =` line, and the
+  `[profile:...]` body validation: control names, symbolic evdev codes,
+  lists, `none`, hat polarity rules, per-axis/per-trigger options,
+  duplicate-code and range errors, built-in shadowing);
 - mapping of buttons, axes, hats (raw and polarity-composed), analog and
   digital triggers, inverted axes, min/max remapping, deadzones,
   multi-code controls and the built-in `default`/`generic` profiles;
@@ -1310,6 +1389,14 @@ No hardware required:
   ids, re-upload replacement and play/stop forwarding — all over a fake
   recording source (no syscalls), plus a fork-based real-uinput
   upload/erase round trip gated with exit 77;
+- sink backends: dispatcher contract and uinput error paths (missing
+  node, non-uinput node), and the kernel sink (§5.6) driven end to end
+  over a socketpair seam standing in for `vpad_ctl`
+  (`sink_kernel_create_on_fd`): CREATE record contents, CREATE_RESULT
+  reuse/refusal (`-EEXIST`), state batch layout (buttons + axes +
+  `SYN_REPORT`, slot tagging), destroy sends no DESTROY (persistence),
+  `-EPIPE` on a dead node, and the FF upload request/reply round trip
+  through the real FF bridge — no module or root needed;
 - evdev candidate classification over in-memory capability bitmaps;
 - hotplug inotify backend over a temp directory (forced backend seam);
 - evdev batch decoding, `SYN_DROPPED` resync, truncated records and
@@ -1413,6 +1500,19 @@ representable uploads arriving as `FF_RUMBLE` plus the forwarded play.
 The probe suite's gated rumble test drives SDL `rumble` on the virtual pad
 and asserts it reaches the physical source through the bridge.
 
+The kernel sink (§5.6) is covered at three levels. The backend protocol
+is unit-tested over the socketpair seam (12.1). The CLI suite tests
+`sink`/`sink_path` parsing (`--check-config` errors and the reported
+`sink =` line) without hardware, and in the uinput-gated block that
+`sink = kernel` with an unusable node logs the fallback and still runs
+on uinput. The module-dependent runtime tests skip unless
+`/dev/vpad-ctl` is accessible: they verify the pad's evdev node survives
+a daemon restart unchanged, the restarted daemon logs the re-adoption,
+and an FF-capable fake source receives the application-side
+upload/play/erase round trip through the module. The suite also asserts
+the user documentation: `docs/USAGE.md` exists, documents every
+subcommand and config key, and is linked from `README.md`.
+
 Tests must skip with a clear message, not fail, when the environment lacks
 permissions or hardware.
 
@@ -1479,7 +1579,13 @@ read-only check of everything that commonly breaks vpad:
 
 - the uinput node exists and is openable read-write (the FF bridge
   needs to read control events back, RESEARCH §6.3); missing → load
-  the module; not accessible → `vpad` group + udev rule guidance;
+  the module; not accessible → `vpad` group + udev rule guidance. With
+  `sink = kernel` (§5.6) a missing uinput node is only a note — it
+  matters just for the fallback;
+- with `sink = kernel`, the control node (`sink_path` or
+  `/dev/vpad-ctl`) exists and is openable read-write; otherwise a
+  problem naming the node (module not loaded / `99-vpad-ctl.rules`
+  missing, §5.6);
 - the input directory is openable and its event nodes are readable
   (aggregated `input`-group guidance instead of one line per node);
 - Steam Input virtual pads (`28de:11ff`) present → duplicate-event

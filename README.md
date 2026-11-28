@@ -1,7 +1,8 @@
 # vpad
 
-Userspace Linux daemon that exposes persistent virtual Xbox 360 gamepads
-through `uinput`, so games and emulators (Cemu, PCSX2, Steam) always see a
+Userspace Linux daemon that exposes virtual Xbox 360 gamepads through
+`uinput` (or an optional kernel sink for persistence across daemon
+restarts), so games and emulators (Cemu, PCSX2, Steam) always see a
 controller in a predictable slot, independent of which physical controller
 is connected.
 
@@ -182,3 +183,7 @@ Config precedence: `--config` > `$VPAD_CONFIG` >
 `$XDG_CONFIG_HOME/vpad/vpad.ini` > `~/.config/vpad/vpad.ini` >
 `/etc/vpad/vpad.ini`. With no config file, built-in defaults apply
 (`slots = 1`). See `packaging/vpad.ini.example`.
+
+For the full user guide — permissions, configuration, binding policies,
+the `attach`/`map` profile CLI and the optional persistent kernel sink —
+see **[docs/USAGE.md](docs/USAGE.md)**.
