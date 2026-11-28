@@ -42,6 +42,18 @@ The packages install the daemon under `/usr`; their install scripts
 create the `vpad` group (sysusers) and reload the udev rules
 automatically.
 
+The optional kernel sink (persistent pads across daemon restarts) ships
+as a **separate** source-based package, so it can build against your
+kernel: `vpad-dkms` (Debian/Ubuntu, via DKMS) or `akmod-vpad`
+(Fedora/RHEL, via akmods). The daemon works without it. Install it only
+if you want `sink = kernel`:
+
+```sh
+sudo apt install ./vpad-dkms_<version>_all.deb   # Debian, Ubuntu, SteamOS
+sudo dnf install ./akmod-vpad-<version>.*.rpm    # Fedora
+sudo modprobe vpad_ctl
+```
+
 ### From source
 
 ```sh
@@ -99,17 +111,20 @@ systemctl --user enable --now vpad.service
 ## Packaging and releases
 
 ```sh
-make package   # build .deb and .rpm into build/dist/ (needs dpkg-deb and rpmbuild)
+make package   # .deb, .rpm and kernel-module packages into build/dist/
+               # (needs dpkg-deb and/or rpmbuild; kmodtool for the module)
 make dist      # build the source tarball into build/dist/
 ```
 
-The scripts `packaging/build-deb.sh`, `packaging/build-rpm.sh` and
+The scripts `packaging/build-deb.sh`, `packaging/build-kmod-deb.sh`,
+`packaging/build-rpm.sh`, `packaging/stage-kmod.sh` and
 `packaging/build-dist.sh` accept a version argument (default: the
 `VERSION` file). The GitHub **Release** workflow is triggered manually
 from the Actions tab with a version input (e.g. `1.0.0`): it runs the
-full test suite, builds the `.deb`, `.rpm` and source tarball, tags the
-repository `v<version>` and publishes a GitHub Release with the
-artifacts attached. See `docs/ARCHITECTURE.md` §10.3.
+full test suite, builds the `.deb`, `.rpm`, kernel-module packages and
+source tarball, tags the repository `v<version>` and publishes a GitHub
+Release with the artifacts attached. See `docs/ARCHITECTURE.md` §10.3
+and §10.4.
 
 ## Running the full test suite
 
@@ -119,15 +134,17 @@ on tools and device access; when a gate is missing they report `SKIP`
 optional dependencies:
 
 ```sh
-sudo dnf install libudev-devel SDL3-devel rpm-build dpkg    # Fedora
-sudo apt install libudev-dev libsdl3-dev rpm dpkg           # Debian/Ubuntu
+sudo dnf install libudev-devel SDL3-devel rpm-build kmodtool dpkg   # Fedora
+sudo apt install libudev-dev libsdl3-dev rpm dpkg                   # Debian/Ubuntu
 ```
 
 - `libudev-devel`: compiles the udev hotplug backend (without it the
   inotify fallback is built and the udev path is not tested);
 - `SDL3-devel`: builds the headless `vpad-sdl3-probe` used by the SDL3
   verification tests;
-- `rpm-build` / `dpkg`: run the `.rpm` / `.deb` packaging build tests.
+- `rpm-build` / `dpkg`: run the `.rpm` / `.deb` packaging build tests;
+- `kmodtool` (with `rpm-build`): build and test the `akmod-vpad` /
+  `kmod-vpad` kernel-module packages.
 
 The 16 tests that drive real virtual gamepads through `/dev/uinput`
 need the same group access a normal install sets up (see Install — it

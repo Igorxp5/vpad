@@ -2,9 +2,9 @@
 #
 # Trigger: Actions tab -> "Release" -> Run workflow, with a version input
 # (e.g. 1.0.0). The workflow validates the version, runs the full test
-# suite, builds .deb / .rpm / source-tarball artifacts for that version,
-# tags the repo v<version>, and publishes a GitHub Release with the
-# artifacts attached.
+# suite, builds .deb / .rpm / kernel-module-package / source-tarball
+# artifacts for that version, tags the repo v<version>, and publishes a
+# GitHub Release with the artifacts attached.
 #
 # Toolchain: the Makefile guard requires GCC >= 12; ubuntu-latest and
 # fedora:latest both ship a new enough GCC.
@@ -74,10 +74,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libudev-dev
-      - name: Build .deb
+      - name: Build .deb packages
         env:
           VERSION: ${{ needs.validate.outputs.version }}
-        run: sh packaging/build-deb.sh "$VERSION"
+        run: |
+          sh packaging/build-deb.sh "$VERSION"
+          sh packaging/build-kmod-deb.sh "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: deb
@@ -90,7 +92,7 @@ jobs:
       image: fedora:latest
     steps:
       - name: Install build dependencies
-        run: dnf -y install git gcc make rpm-build systemd-devel pkgconf-pkg-config
+        run: dnf -y install git gcc make rpm-build kmodtool systemd-devel pkgconf-pkg-config
       - uses: actions/checkout@v4
       - name: Build .rpm and source tarball
         env:

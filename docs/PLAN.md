@@ -788,3 +788,40 @@ Tests:
   USAGE §5. Verification: `make test WERROR=1` → TOTAL ran=295
   passed=289 skipped=6 failed=0 (skips are the kernel-sink module-gated
   runtime tests).
+- 2026-11-28 — **Kernel module packaging: separate `vpad-dkms` /
+  `akmod-vpad` packages** (user-directed follow-up; no new milestone).
+  The module is no longer only a manual `make kernel` + `insmod` path:
+  because an out-of-tree `.ko` is tied to one kernel ABI, the packages
+  ship module **sources** and build against the target kernel. New
+  `packaging/stage-kmod.sh <version> <outdir>` stages the shared source
+  tree (`vpad_ctl.c`, `vpad_ctl_uapi.h`, a kbuild `Makefile` with
+  `-DVPAD_MODULE_VERSION`, and `dkms.conf`). Debian/Ubuntu:
+  `packaging/build-kmod-deb.sh` builds `vpad-dkms_<version>_all.deb`
+  (sources under `/usr/src/vpad-<version>/`, `Depends: dkms, make, gcc`,
+  `Recommends: linux-headers…`; `postinst` runs `dkms add`/`dkms
+  install`, `prerm` `dkms remove --all`). Fedora/RHEL:
+  `packaging/vpad-kmod.spec` follows the RPMFusion akmods/kmodtool
+  template and builds `akmod-vpad` (source RPM under `/usr/src/akmods/`)
+  + the `kmod-vpad` metapackage + a `vpad-kmod-common` provider,
+  rebuilding `kmod-vpad-<kernel>` via akmods; `build-rpm.sh`
+  substitutes `@VPAD_VERSION@`/`@VPAD_DIST_VERSION@` into a staged spec
+  copy so the source RPM carries the release version, and warns/skips
+  without `kmodtool`. The userspace `vpad` package `Recommends:
+  vpad-dkms` / `akmod-vpad` but never requires them; `make package`
+  builds everything and the release workflow installs `kmodtool`.
+  Verified end to end on this Fedora 44 host: `build-kmod-deb.sh`
+  produces an `all` .deb with the sources + `dkms.conf`; `build-rpm.sh`
+  produces `akmod-vpad`/`kmod-vpad`/`vpad-kmod-common`, and rebuilding
+  the embedded source RPM with `--define "kernels $(uname -r)"` yields
+  `kmod-vpad-<kernel>` containing
+  `/lib/modules/<kernel>/extra/vpad/vpad_ctl.ko.xz`. New CLI tests:
+  `stage-kmod.sh` usage/invalid-version errors, `build-kmod-deb.sh`
+  invalid version + gated success with source/`dkms.conf`/`all`
+  assertions, the main `.deb` `Recommends: vpad-dkms` check, and gated
+  `build-rpm.sh` kernel-RPM assertions (skip without `kmodtool`).
+  Verification: `make test WERROR=1` → TOTAL ran=306 passed=300
+  skipped=6 failed=0 (the 6 skips are the standing kernel-sink
+  module-gated runtime tests; the installed `vpad.service` was stopped
+  for the run, as that suite requires). Docs: ARCHITECTURE
+  §2.4/§10.1/§10.3 + new §10.4, README install/packaging/optional-deps,
+  USAGE §9, the example config, and the release workflow.

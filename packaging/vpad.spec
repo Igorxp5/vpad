@@ -33,6 +33,7 @@ BuildRequires:  pkg-config
 BuildRequires:  systemd-devel
 
 Requires:       systemd
+Recommends:     akmod-vpad
 
 %description
 vpad creates persistent virtual Xbox 360 pads through uinput and binds

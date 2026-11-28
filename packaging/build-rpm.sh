@@ -67,3 +67,30 @@ for rpm in "$work"/rpmbuild/RPMS/*/*.rpm; do
     found=1
 done
 [ "$found" -eq 1 ] || die "rpmbuild produced no RPMs" 1
+
+# Optional kernel sink module package (akmod-vpad / kmod-vpad), built from
+# packaging/vpad-kmod.spec via kmodtool (docs/ARCHITECTURE.md §10.4). The
+# version is substituted into a staged spec copy so the source RPM akmods
+# later rebuilds carries the same version. Best effort: without kmodtool
+# the userspace packages above are still produced.
+if command -v kmodtool >/dev/null 2>&1; then
+    mkdir -p "$work/rpmbuild/SPECS"
+    sed "s|@VPAD_VERSION@|$rpm_version|g; s|@VPAD_DIST_VERSION@|$version|g" \
+        "$ROOT/packaging/vpad-kmod.spec" > "$work/rpmbuild/SPECS/vpad-kmod.spec"
+    echo "build-rpm: rpmbuild vpad-kmod-$rpm_version" >&2
+    rpmbuild -bb "$work/rpmbuild/SPECS/vpad-kmod.spec" \
+        ${VPAD_RPM_NODEPS:+--nodeps} \
+        --define "_topdir $work/rpmbuild" \
+        --define "_sourcedir $work/rpmbuild/SOURCES" >&2
+    found_kmod=0
+    for rpm in "$work"/rpmbuild/RPMS/*/*.rpm; do
+        [ -f "$rpm" ] || continue
+        mv "$rpm" "$OUT_DIR/"
+        echo "build-rpm: wrote $OUT_DIR/$(basename "$rpm")" >&2
+        found_kmod=1
+    done
+    [ "$found_kmod" -eq 1 ] || die "rpmbuild produced no kernel module RPMs" 1
+else
+    echo "build-rpm: warning: kmodtool not found; skipping the kernel module" \
+        "package (akmod-vpad/kmod-vpad)" >&2
+fi

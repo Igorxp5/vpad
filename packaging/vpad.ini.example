@@ -37,7 +37,9 @@ log_level = info
 #   kernel - the optional vpad_ctl module (src/kernel/vpad_ctl.c): pads are
 #            owned by the kernel and survive daemon restarts; the daemon
 #            falls back to uinput with a logged error when the module is
-#            not loaded. Loading the module is never required.
+#            not loaded. Loading the module is never required; it ships
+#            separately as the vpad-dkms / akmod-vpad package (see
+#            docs/USAGE.md §9).
 # sink = uinput
 # Control-node override for the sink backend (default /dev/uinput or
 # /dev/vpad-ctl depending on sink):

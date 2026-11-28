@@ -1357,6 +1357,17 @@ if [ -n "$REPO_DIR" ]; then
             else
                 bad ".deb stages the /usr layout and fixes the unit ExecStart"
             fi
+            if command -v dpkg-deb >/dev/null 2>&1; then
+                rec=$(dpkg-deb -f "$deb" Recommends 2>/dev/null)
+            else
+                rec=$( (cd "$tmp/debx" && tar -xzO ./control < control.tar.gz) \
+                       2>/dev/null )
+            fi
+            if printf '%s' "$rec" | grep -q 'vpad-dkms'; then
+                ok "main .deb recommends vpad-dkms"
+            else
+                bad "main .deb recommends vpad-dkms (got: $rec)"
+            fi
         else
             bad "build-deb.sh produces a .deb"
             tail -n 20 "$deblog" | sed 's/^/    build-deb: /'
@@ -1364,6 +1375,65 @@ if [ -n "$REPO_DIR" ]; then
     else
         skip "build-deb.sh produces a .deb" "no dpkg-deb and no ar fallback"
         skip ".deb stages the /usr layout and fixes the unit ExecStart" \
+            "no dpkg-deb and no ar fallback"
+        skip "main .deb recommends vpad-dkms" "no dpkg-deb and no ar fallback"
+    fi
+
+    # --- kernel module package (DKMS): vpad-dkms ---------------------------
+    check "stage-kmod.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/stage-kmod.sh" "not.a.version!" "$tmp/stage"
+    check "stage-kmod.sh requires a version and an output dir" 2 "usage:" \
+        sh "$REPO_DIR/packaging/stage-kmod.sh"
+    check "build-kmod-deb.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/build-kmod-deb.sh" "not a version"
+    if command -v dpkg-deb >/dev/null 2>&1 || \
+       { command -v ar >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; }; then
+        dkmslog="$tmp/build-kmod-deb.log"
+        dkmsdeb=$(VPAD_OUT_DIR="$pkgout" \
+            sh "$REPO_DIR/packaging/build-kmod-deb.sh" 0.0.1-test \
+            2>"$dkmslog" | tail -n 1)
+        if [ -n "$dkmsdeb" ] && [ -f "$dkmsdeb" ]; then
+            ok "build-kmod-deb.sh produces a vpad-dkms .deb"
+            if command -v dpkg-deb >/dev/null 2>&1; then
+                kmodlisting=$(dpkg-deb -c "$dkmsdeb" 2>/dev/null)
+                kconf=$(dpkg-deb --fsys-tarfile "$dkmsdeb" 2>/dev/null | \
+                    tar -xO ./usr/src/vpad-0.0.1-test/dkms.conf 2>/dev/null)
+                karch=$(dpkg-deb -f "$dkmsdeb" Architecture 2>/dev/null)
+            else
+                mkdir -p "$tmp/dkmsx"
+                kmodlisting=$( (cd "$tmp/dkmsx" && ar x "$dkmsdeb" && \
+                    tar -tzf data.tar.gz) 2>/dev/null)
+                kconf=$( (cd "$tmp/dkmsx" && tar -xzO \
+                    ./usr/src/vpad-0.0.1-test/dkms.conf < data.tar.gz) \
+                    2>/dev/null)
+                karch=$( (cd "$tmp/dkmsx" && tar -xzO ./control \
+                    < control.tar.gz) 2>/dev/null | grep '^Architecture:') 
+            fi
+            if printf '%s' "$kmodlisting" | \
+                   grep -q 'usr/src/vpad-0.0.1-test/vpad_ctl.c' && \
+               printf '%s' "$kmodlisting" | \
+                   grep -q 'usr/src/vpad-0.0.1-test/Makefile' && \
+               printf '%s' "$kconf" | grep -q 'BUILT_MODULE_NAME\[0\]="vpad_ctl"' && \
+               printf '%s' "$kconf" | grep -q 'PACKAGE_VERSION="0.0.1-test"'; then
+                ok "vpad-dkms stages the module sources and dkms.conf"
+            else
+                bad "vpad-dkms stages the module sources and dkms.conf"
+            fi
+            if printf '%s' "$karch" | grep -q 'all'; then
+                ok "vpad-dkms is architecture-independent"
+            else
+                bad "vpad-dkms is architecture-independent (got: $karch)"
+            fi
+        else
+            bad "build-kmod-deb.sh produces a vpad-dkms .deb"
+            tail -n 20 "$dkmslog" | sed 's/^/    build-kmod-deb: /'
+        fi
+    else
+        skip "build-kmod-deb.sh produces a vpad-dkms .deb" \
+            "no dpkg-deb and no ar fallback"
+        skip "vpad-dkms stages the module sources and dkms.conf" \
+            "no dpkg-deb and no ar fallback"
+        skip "vpad-dkms is architecture-independent" \
             "no dpkg-deb and no ar fallback"
     fi
 
@@ -1391,14 +1461,44 @@ if [ -n "$REPO_DIR" ]; then
                 skip "RPM carries /usr layout, config and MIT license" \
                     "rpm query tool unavailable"
             fi
+            if command -v kmodtool >/dev/null 2>&1; then
+                if ls "$pkgout"/akmod-vpad-*.rpm >/dev/null 2>&1 && \
+                   ls "$pkgout"/kmod-vpad-*.rpm >/dev/null 2>&1; then
+                    ok "build-rpm.sh produces the kernel module RPMs"
+                    if command -v rpm >/dev/null 2>&1; then
+                        kmodfiles=$(rpm -qlp "$pkgout"/akmod-vpad-*.rpm \
+                            2>/dev/null)
+                        if printf '%s' "$kmodfiles" | \
+                           grep -q 'akmods/vpad-kmod-.*\.src\.rpm'; then
+                            ok "akmod-vpad carries the akmods source RPM"
+                        else
+                            bad "akmod-vpad carries the akmods source RPM"
+                        fi
+                    else
+                        skip "akmod-vpad carries the akmods source RPM" \
+                            "rpm query tool unavailable"
+                    fi
+                else
+                    bad "build-rpm.sh produces the kernel module RPMs"
+                fi
+            else
+                skip "build-rpm.sh produces the kernel module RPMs" \
+                    "kmodtool unavailable"
+                skip "akmod-vpad carries the akmods source RPM" \
+                    "kmodtool unavailable"
+            fi
         else
             bad "build-rpm.sh produces an RPM"
             tail -n 30 "$rpmbuildlog" | sed 's/^/    build-rpm: /'
             skip "RPM carries /usr layout, config and MIT license" \
                 "no RPM produced"
+            skip "build-rpm.sh produces the kernel module RPMs" "no RPM produced"
+            skip "akmod-vpad carries the akmods source RPM" "no RPM produced"
         fi
     else
         skip "build-rpm.sh produces an RPM" "rpmbuild unavailable"
+        skip "build-rpm.sh produces the kernel module RPMs" "rpmbuild unavailable"
+        skip "akmod-vpad carries the akmods source RPM" "rpmbuild unavailable"
     fi
 else
     skip "build-dist.sh rejects an invalid version" "repo dir unavailable"
@@ -1408,10 +1508,21 @@ else
     skip "build-deb.sh produces a .deb" "repo dir unavailable"
     skip ".deb stages the /usr layout and fixes the unit ExecStart" \
         "repo dir unavailable"
+    skip "main .deb recommends vpad-dkms" "repo dir unavailable"
+    skip "stage-kmod.sh rejects an invalid version" "repo dir unavailable"
+    skip "stage-kmod.sh requires a version and an output dir" \
+        "repo dir unavailable"
+    skip "build-kmod-deb.sh rejects an invalid version" "repo dir unavailable"
+    skip "build-kmod-deb.sh produces a vpad-dkms .deb" "repo dir unavailable"
+    skip "vpad-dkms stages the module sources and dkms.conf" \
+        "repo dir unavailable"
+    skip "vpad-dkms is architecture-independent" "repo dir unavailable"
     skip "build-rpm.sh rejects an invalid version" "repo dir unavailable"
     skip "build-rpm.sh produces an RPM" "repo dir unavailable"
     skip "RPM carries /usr layout, config and MIT license" \
         "repo dir unavailable"
+    skip "build-rpm.sh produces the kernel module RPMs" "repo dir unavailable"
+    skip "akmod-vpad carries the akmods source RPM" "repo dir unavailable"
 fi
 
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"

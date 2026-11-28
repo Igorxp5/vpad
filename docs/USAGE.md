@@ -278,9 +278,13 @@ in userspace.
 Enabling it:
 
 ```sh
-sudo insmod build/kernel/vpad_ctl.ko          # built by `make kernel`
-# with `sudo make install` the udev rule 99-vpad-ctl.rules already
-# grants the vpad group access to /dev/vpad-ctl
+# From a distro package: installs DKMS sources and builds the module for
+# the running kernel (Debian/Ubuntu) or installs the akmods package that
+# rebuilds for every kernel (Fedora/RHEL).
+sudo apt install ./vpad-dkms_<version>_all.deb     # or: dnf install ./akmod-vpad-*.rpm
+sudo modprobe vpad_ctl
+# with any install the udev rule 99-vpad-ctl.rules already grants the
+# vpad group access to /dev/vpad-ctl
 ```
 
 ```ini
@@ -288,6 +292,10 @@ sudo insmod build/kernel/vpad_ctl.ko          # built by `make kernel`
 sink = kernel
 # sink_path = /dev/vpad-ctl   # only needed for a non-default node
 ```
+
+Building the module by hand instead (from a source checkout) is also
+supported: `make kernel` builds `build/kernel/vpad_ctl.ko`, which you load
+with `sudo insmod build/kernel/vpad_ctl.ko`.
 
 Behavior:
 

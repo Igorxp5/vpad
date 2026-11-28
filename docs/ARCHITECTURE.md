@@ -173,8 +173,11 @@ point `BUILD` at a dedicated directory and follow the same layout.
     ├── vpad.ini.example
     ├── build-dist.sh         (source tarball, §10.3)
     ├── build-deb.sh          (.deb builder, §10.3)
+    ├── build-kmod-deb.sh     (vpad-dkms .deb builder, §10.4)
+    ├── stage-kmod.sh         (module source staging, §10.4)
     ├── build-rpm.sh          (.rpm builder, §10.3)
-    └── vpad.spec             (RPM spec, §10.3)
+    ├── vpad.spec             (RPM spec, §10.3)
+    └── vpad-kmod.spec        (akmod-vpad/kmod-vpad spec, §10.4)
 ```
 
 ## 3. Runtime architecture
@@ -1273,7 +1276,9 @@ KERNEL=="vpad-ctl", SUBSYSTEM="vpad_ctl", GROUP="vpad", MODE="0660"
 ```
 
 It only matters when `sink = kernel`; with the default backend the node
-does not exist and the rule matches nothing.
+does not exist and the rule matches nothing. The rule ships in the
+userspace `vpad` package (harmless without the module); the module itself
+ships separately as `vpad-dkms` / `akmod-vpad` (§10.4).
 
 A host `make install` (empty `DESTDIR`) runs `systemd-sysusers` for the
 shipped fragment, reloads the udev rules and retriggers both the input
@@ -1361,6 +1366,42 @@ artifacts attached. Packaging scripts are covered by the CLI test
 suite: invalid-version rejections always run, successful package
 builds run when `dpkg-deb`/`ar`/`rpmbuild` are available and skip
 otherwise.
+
+### 10.4 Kernel module packages (DKMS / akmods)
+
+The optional kernel sink module (§5.6) is **not** a compiled artifact in
+any package: an out-of-tree `.ko` is tied to one kernel ABI and would not
+load on a user's kernel. Instead, separate source-based packages build it
+against the target kernel at install time:
+
+- Debian/Ubuntu: `vpad-dkms` (`packaging/build-kmod-deb.sh`) is an
+  `Architecture: all` `.deb` that ships the module sources under
+  `/usr/src/vpad-<version>/` together with a kbuild `Makefile` and a
+  `dkms.conf`; `Depends: dkms, make, gcc`, `Recommends: linux-headers…`.
+  `postinst` registers and builds with DKMS (`dkms add` / `dkms install`,
+  non-fatal when headers are absent — the DKMS kernel-install hook
+  rebuilds later); `prerm` runs `dkms remove --all`.
+- Fedora/RHEL: `packaging/vpad-kmod.spec` follows the RPMFusion
+  akmods/kmodtool convention and produces `akmod-vpad` (ships the
+  source RPM under `/usr/src/akmods/`) plus the `kmod-vpad` metapackage;
+  akmods rebuilds the module for each kernel and produces
+  `kmod-vpad-<kernel>`. A small `vpad-kmod-common` subpackage satisfies
+  the virtual `<kmod>-common` dependency kmodtool emits.
+
+`packaging/stage-kmod.sh <version> <outdir>` is the shared stager: it
+copies `vpad_ctl.c` + `vpad_ctl_uapi.h` and writes the kbuild `Makefile`
+(with `-DVPAD_MODULE_VERSION`) and `dkms.conf`. Both package builders use
+it, so the module source tree is identical everywhere and the top-level
+Makefile is not needed. `build-rpm.sh` substitutes the
+`@VPAD_VERSION@`/`@VPAD_DIST_VERSION@` placeholders into a staged copy of
+`vpad-kmod.spec` so the source RPM akmods later rebuilds carries the same
+version; without `kmodtool` it warns and skips the kernel package. Both
+builders are invoked by `make package`.
+
+The userspace `vpad` package `Recommends: vpad-dkms` (deb) /
+`Recommends: akmod-vpad` (rpm) but never requires them: uinput is the
+default sink and the daemon falls back to it with a logged error when the
+module is absent (§5.3). Loading the module is `sudo modprobe vpad_ctl`.
 
 ## 11. Steam integration
 

@@ -105,6 +105,7 @@ Section: utils
 Priority: optional
 Maintainer: $maintainer
 Depends: systemd, udev
+Recommends: vpad-dkms
 Description: virtual Xbox 360 gamepad daemon
  vpad creates persistent virtual Xbox 360 pads through uinput and binds
  physical controllers to them, so emulators (Cemu, PCSX2) and Steam see
