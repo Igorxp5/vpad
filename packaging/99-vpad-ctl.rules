@@ -1,0 +1,3 @@
+# vpad kernel sink module (/dev/vpad-ctl): grant the daemon group access.
+# Only needed when [general] sink = kernel (docs/ARCHITECTURE.md §5.6).
+KERNEL=="vpad-ctl", SUBSYSTEM=="vpad_ctl", GROUP="vpad", MODE="0660"

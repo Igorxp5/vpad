@@ -118,6 +118,12 @@ LIB_OBJ  := $(filter-out $(MAIN_OBJ),$(OBJ))
 TEST_SRC := $(wildcard tests/*.c)
 TEST_OBJ := $(patsubst tests/%.c,$(OBJDIR)/tests/%.o,$(TEST_SRC))
 
+# Shared uAPI header of the optional kernel sink module (kernel/vpad_ctl.c
+# is built by kbuild, never by this Makefile; it must not match the src
+# glob above).
+CPPFLAGS += -I$(CURDIR)/kernel
+KDIR ?= /lib/modules/$(shell uname -r)/build
+
 PROBE    := $(BINDIR)/vpad-sdl3-probe
 FAKE_BIN := $(BINDIR)/vpad-fake-source
 
@@ -138,7 +144,7 @@ endif
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-.PHONY: all test check clean install uninstall probe fake-source package dist
+.PHONY: all test check clean install uninstall probe fake-source package dist kernel
 
 all: $(BINDIR)/vpad
 
@@ -184,10 +190,29 @@ else
 	@exit 1
 endif
 
+# Optional kernel sink module (M5 persistence). Built against the running
+# kernel's headers; not needed for normal operation (uinput is the
+# default sink). Fails with a clear message when the headers are absent.
+kernel:
+	@if [ ! -f "$(KDIR)/Makefile" ]; then \
+		echo "error: kernel headers not found at $(KDIR)." >&2; \
+		echo "error: install them (kernel-devel) to build the optional" >&2; \
+		echo "       vpad_ctl persistence module; the daemon works without it." >&2; \
+		exit 1; \
+	fi
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel modules
+	@echo "vpad: built kernel/vpad_ctl.ko (load with sudo insmod, see docs/USAGE.md)"
+
 test: $(BINDIR)/vpad $(BINDIR)/vpad-tests $(FAKE_BIN)
 ifeq ($(SDL3_FOUND),yes)
 	$(MAKE) probe
 endif
+	@if [ -f "$(KDIR)/Makefile" ]; then \
+		$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel modules >/dev/null 2>&1 || \
+			echo "vpad: note: kernel sink module did not build here; its tests skip" >&2; \
+	else \
+		echo "vpad: note: kernel headers absent; kernel sink module not built (tests skip)" >&2; \
+	fi
 	VPAD_BIN="$(CURDIR)/$(BINDIR)/vpad" \
 	VPAD_TESTS_BIN="$(CURDIR)/$(BINDIR)/vpad-tests" \
 	VPAD_PROBE_BIN="$(CURDIR)/$(PROBE)" \
@@ -210,6 +235,8 @@ install: all
 		$(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
 	install -Dm644 packaging/99-vpad.rules \
 		$(DESTDIR)$(UDEV_RULES_DIR)/99-vpad.rules
+	install -Dm644 packaging/99-vpad-ctl.rules \
+		$(DESTDIR)$(UDEV_RULES_DIR)/99-vpad-ctl.rules
 	install -Dm644 packaging/vpad.service \
 		$(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	install -Dm644 packaging/vpad.sysusers \
@@ -236,6 +263,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/vpad
 	rm -f $(DESTDIR)$(PREFIX)/etc/vpad/vpad.ini.example
 	rm -f $(DESTDIR)$(UDEV_RULES_DIR)/99-vpad.rules
+	rm -f $(DESTDIR)$(UDEV_RULES_DIR)/99-vpad-ctl.rules
 	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	rm -f $(DESTDIR)$(SYSUSERS_DIR)/vpad.conf
 ifeq ($(DESTDIR),)
@@ -257,5 +285,6 @@ dist:
 
 clean:
 	rm -rf $(BUILD)
+	$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(CURDIR)/kernel clean 2>/dev/null || true
 
 -include $(OBJ:.o=.d) $(TEST_OBJ:.o=.d)

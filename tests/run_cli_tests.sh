@@ -123,6 +123,23 @@ printf '[general]\nlog_level = loud\n' > "$tmp/level.ini"
 check "invalid log_level fails" 1 "invalid value for 'log_level'" \
     "$VPAD" --check-config --config "$tmp/level.ini"
 
+printf '[general]\nsink = uhid\n' > "$tmp/sinkbad.ini"
+check "invalid sink backend fails" 1 "invalid value for 'sink'" \
+    "$VPAD" --check-config --config "$tmp/sinkbad.ini"
+
+printf '[general]\nsink_path = relative/node\n' > "$tmp/sinkpath.ini"
+check "relative sink_path fails" 1 "invalid value for 'sink_path'" \
+    "$VPAD" --check-config --config "$tmp/sinkpath.ini"
+
+printf '[general]\nslots = 1\nsink = kernel\nsink_path = /tmp/vpad-ctl-test\n' \
+    > "$tmp/sinkok.ini"
+check "sink and sink_path parse and are reported" 0 "sink = kernel" \
+    "$VPAD" --check-config --config "$tmp/sinkok.ini"
+
+printf '[general]\nslots = 1\n' > "$tmp/sinkdef.ini"
+check "sink defaults to uinput" 0 "sink = uinput" \
+    "$VPAD" --check-config --config "$tmp/sinkdef.ini"
+
 printf '[general]\nslots = 1\n[slot1]\nprofile = missing\n' > "$tmp/prof.ini"
 check "undefined profile reference fails" 1 "no matching [profile:missing]" \
     "$VPAD" --check-config --config "$tmp/prof.ini"
@@ -372,6 +389,19 @@ wait_log() {
     return 1
 }
 
+wait_log_re() {
+    # wait_log_re <file> <grep -E regex> <max iterations of 0.5 s>
+    wlr_i=0
+    while [ "$wlr_i" -lt "$3" ]; do
+        if grep -qE -- "$2" "$1"; then
+            return 0
+        fi
+        sleep 0.5
+        wlr_i=$((wlr_i + 1))
+    done
+    return 1
+}
+
 if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
     skip "daemon binds fake physical source" \
         "needs a writable /dev/uinput and vpad-fake-source"
@@ -417,6 +447,12 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
         "needs a writable /dev/uinput and vpad-fake-source"
     skip "map wizard times out without key presses" \
         "needs a writable /dev/uinput and vpad-fake-source"
+    skip "sink = kernel falls back to uinput when the node is missing" \
+        "needs a writable /dev/uinput"
+    skip "sink = kernel keeps pads alive across a daemon restart" \
+        "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+    skip "sink = kernel forwards FF through the vpad_ctl module" \
+        "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
 else
     # slots = 4 and name-based needles: hosts with a real joystick present
     # bind it to the first free slot, so the fake source may land in a
@@ -882,6 +918,96 @@ else
         bad "map wizard times out without key presses (rc=$rc); log: $(cat "$tmp/maptime.log")"
     fi
     kill -TERM "$fakemap3" 2>/dev/null; wait "$fakemap3" 2>/dev/null
+
+    # --- sink = kernel: fallback when the module is absent ----------------------
+    printf '[general]\nslots = 1\nsocket = none\nsink = kernel\nsink_path = %s/no-such-vpad-ctl\n' \
+        "$tmp" > "$tmp/sinkfb.ini"
+    "$VPAD" --config "$tmp/sinkfb.ini" >"$tmp/sinkfb.log" 2>&1 &
+    sinkfb=$!
+    if wait_log "$tmp/sinkfb.log" "falling back to uinput" 20 && \
+       wait_log "$tmp/sinkfb.log" "created virtual pad 'vpad Slot 1'" 20; then
+        ok "sink = kernel falls back to uinput when the node is missing"
+    else
+        bad "sink = kernel falls back to uinput when the node is missing; log: $(cat "$tmp/sinkfb.log")"
+    fi
+    kill -TERM "$sinkfb" 2>/dev/null; wait "$sinkfb" 2>/dev/null
+
+    # --- sink = kernel: persistence through the loaded vpad_ctl module ---------
+    if [ ! -e /dev/vpad-ctl ] || [ ! -r /dev/vpad-ctl ] || [ ! -w /dev/vpad-ctl ]; then
+        skip "sink = kernel keeps pads alive across a daemon restart" \
+            "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+        skip "the restarted daemon re-adopts the persistent pad" \
+            "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+        skip "sink = kernel forwards FF through the vpad_ctl module" \
+            "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+    else
+        # The pad's own evdev node is the only handle we need: its uevent
+        # ctime records when the input device was (re)registered.
+        slot1_event_node() {
+            for n in /dev/input/event*; do
+                [ -e "$n" ] || continue
+                phys=$(sed -n 's/^PHYS=//p' "$n/device/uevent" 2>/dev/null)
+                [ "$phys" = "vpad/slot1" ] && { printf '%s\n' "$n"; return 0; }
+            done
+            return 1
+        }
+
+        printf '[general]\nslots = 1\nsocket = none\nsink = kernel\n' \
+            > "$tmp/sinkk.ini"
+        "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk1.log" 2>&1 &
+        sinkk1=$!
+        if wait_log "$tmp/sinkk1.log" "created virtual pad 'vpad Slot 1'" 20; then
+            ok "sink = kernel creates the pad through vpad_ctl"
+        else
+            bad "sink = kernel creates the pad through vpad_ctl; log: $(cat "$tmp/sinkk1.log")"
+        fi
+        evnode=$(slot1_event_node)
+        ev_ctime1=""
+        [ -n "$evnode" ] && ev_ctime1=$(stat -c %Y "$evnode/device/uevent" 2>/dev/null)
+
+        # Restart the daemon: the pad must NOT be removed or re-registered.
+        kill -TERM "$sinkk1" 2>/dev/null; wait "$sinkk1" 2>/dev/null
+        sleep 0.5
+        ev_after=$(slot1_event_node)
+        ev_ctime2=""
+        [ -n "$ev_after" ] && ev_ctime2=$(stat -c %Y "$ev_after/device/uevent" 2>/dev/null)
+        if [ -n "$evnode" ] && [ "$ev_after" = "$evnode" ] && \
+           [ -n "$ev_ctime1" ] && [ "$ev_ctime2" = "$ev_ctime1" ]; then
+            ok "sink = kernel keeps pads alive across a daemon restart"
+        else
+            bad "sink = kernel keeps pads alive across a daemon restart (node: '$evnode' -> '$ev_after', ctime: '$ev_ctime1' -> '$ev_ctime2')"
+        fi
+
+        "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk2.log" 2>&1 &
+        sinkk2=$!
+        if wait_log "$tmp/sinkk2.log" "re-adopted persistent virtual pad 'vpad Slot 1'" 20; then
+            ok "the restarted daemon re-adopts the persistent pad"
+        else
+            bad "the restarted daemon re-adopts the persistent pad; log: $(cat "$tmp/sinkk2.log")"
+        fi
+
+        # FF over the module: a fake FF-capable source binds to the pad,
+        # then an app-side upload+play+erase must round-trip: the kernel
+        # accepts the upload on the pad, the daemon forwards it through
+        # the module's queue, and the physical source sees it.
+        "$FAKE_SRC" --ff --name "vpad KSinkFF" --phys vpadm5ksinkff \
+            --duration 15 --press-at 99999999 >"$tmp/ksff.log" 2>&1 &
+        ksff=$!
+        if wait_log_re "$tmp/sinkk2.log" \
+            "source 'vpad KSinkFF'.*bound to slot 1" 30; then
+            ok "kernel-sink daemon binds the FF-capable source"
+        else
+            bad "kernel-sink daemon binds the FF-capable source; log: $(cat "$tmp/sinkk2.log")"
+        fi
+        if "$FAKE_SRC" --send-ff "vpad Slot 1" >"$tmp/ksffsend.log" 2>&1 && \
+           grep -qF "ff-stats uploads=2" "$tmp/ksff.log"; then
+            ok "sink = kernel forwards FF through the vpad_ctl module"
+        else
+            bad "sink = kernel forwards FF through the vpad_ctl module; send: $(cat "$tmp/ksffsend.log"); source: $(cat "$tmp/ksff.log")"
+        fi
+        kill -TERM "$ksff" 2>/dev/null; wait "$ksff" 2>/dev/null
+        kill -TERM "$sinkk2" 2>/dev/null; wait "$sinkk2" 2>/dev/null
+    fi
 fi
 
 # --- packaging: udev rules, systemd user unit, sysusers ------------------------
@@ -1020,6 +1146,31 @@ if [ -n "$EXAMPLE_INI" ] && [ -r "$EXAMPLE_INI" ]; then
         "$VPAD" --check-config --config "$EXAMPLE_INI"
 else
     skip "example config validates" "example file not found"
+fi
+
+# --- user documentation (docs/USAGE.md, PLAN.md M5) -----------------------------
+if [ -n "$REPO_DIR" ] && [ -r "$REPO_DIR/docs/USAGE.md" ]; then
+    usage_md="$REPO_DIR/docs/USAGE.md"
+    usage_missing=""
+    for topic in discover list doctor attach map \
+                 auto_bind grab_failed sink attach; do
+        grep -qiF -- "$topic" "$usage_md" || usage_missing="$usage_missing $topic"
+    done
+    if [ -z "$usage_missing" ]; then
+        ok "docs/USAGE.md documents every subcommand and config key"
+    else
+        bad "docs/USAGE.md documents every subcommand and config key;" \
+            "missing:$usage_missing"
+    fi
+    if grep -qF "docs/USAGE.md" "$REPO_DIR/README.md"; then
+        ok "README.md links to docs/USAGE.md"
+    else
+        bad "README.md links to docs/USAGE.md"
+    fi
+else
+    skip "docs/USAGE.md documents every subcommand and config key" \
+        "repo docs/USAGE.md not found"
+    skip "README.md links to docs/USAGE.md" "repo docs/USAGE.md not found"
 fi
 
 # --- release version wiring -----------------------------------------------------

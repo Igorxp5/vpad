@@ -1,15 +1,22 @@
 /* test_sink.c - sink module: dispatcher contract, uinput creation
- * error paths (deterministic), and a full create/verify/emit/destroy
- * integration test that skips (exit 77) when /dev/uinput is not usable. */
+ * error paths (deterministic), a full create/verify/emit/destroy
+ * integration test that skips (exit 77) when /dev/uinput is not usable,
+ * and the kernel-sink backend driven end to end over a socketpair seam
+ * that stands in for the vpad_ctl module (no module or root needed). */
 #include "virtual/sink.h"
+#include "virtual/sink_kernel.h"
 #include "virtual/sink_uinput.h"
+#include "virtual/ff.h"
+#include "vpad_ctl_uapi.h"
 #include "test.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <linux/input.h>
@@ -272,10 +279,318 @@ static int test_sink_uinput_integration(void)
     return 0;
 }
 
+/* --- kernel sink backend over a socketpair seam (no module needed) ---------
+ *
+ * The module's control fd cannot be reopened through procfs, so the
+ * backend exposes sink_kernel_create_on_fd(): the seam answers with a
+ * caller-provided CREATE_RESULT while the real CREATE/EMIT/FF records
+ * flow over the socketpair exactly as they would to vpad_ctl. */
+
+static int seam_open(int mod_fd[1])
+{
+    int sv[2];
+
+    *mod_fd = -1;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        return -errno;
+    }
+    *mod_fd = sv[1];
+    return sv[0];                     /* the fd the backend takes over */
+}
+
+static int seam_read_record(int fd, union vpad_ctl_any *out)
+{
+    size_t off = 0u;
+    unsigned char *p = (unsigned char *)out;
+
+    while (off < VPAD_CTL_RECORD_SIZE) {
+        ssize_t n = read(fd, p + off, VPAD_CTL_RECORD_SIZE - off);
+        if (n == 0) {
+            return -ECONNRESET;
+        }
+        if (n < 0) {
+            return (errno == EINTR) ? 0 : -errno;
+        }
+        off += (size_t)n;
+    }
+    return 1;
+}
+
+static int seam_expect_record(int fd, unsigned char type,
+                              union vpad_ctl_any *out)
+{
+    for (;;) {
+        int rc = seam_read_record(fd, out);
+        if (rc < 0) {
+            return rc;
+        }
+        if (rc == 0) {
+            continue;
+        }
+        if (out->hdr.type != type) {
+            return -EPROTO;
+        }
+        return 0;
+    }
+}
+
+static struct sink_config kernel_test_cfg(void)
+{
+    struct sink_config cfg;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.vendor = 0x045e;
+    cfg.product = 0x028e;
+    cfg.version = TEST_PAD_VERSION;
+    snprintf(cfg.name, sizeof(cfg.name), "%s", TEST_PAD_NAME);
+    /* slot number comes from the "vpad/slotN" phys, as in the daemon */
+    snprintf(cfg.phys, sizeof(cfg.phys), "vpad/slot1");
+    cfg.device_node = NULL;
+    return cfg;
+}
+
+static struct vpad_ctl_create_result seam_ok_result(unsigned int reused)
+{
+    struct vpad_ctl_create_result res;
+
+    memset(&res, 0, sizeof(res));
+    res.type = VPAD_CTL_REC_CREATE_RESULT;
+    res.slot = 1;
+    res.result = 0;
+    res.reused = reused;
+    return res;
+}
+
+static int test_sink_kernel_init(void)
+{
+    struct sink_kernel sk;
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    EXPECT_EQ_INT(sk.fd, -1);
+    EXPECT(!sk.created);
+    EXPECT(sk.base.ops != NULL);
+    EXPECT_EQ_INT(sink_kernel_init(NULL), -EINVAL);
+
+    struct gamepad_state st;
+    gamepad_state_neutral(&st);
+    EXPECT_EQ_INT(sink_emit(&sk.base, &st), -EINVAL);
+    EXPECT_EQ_INT(sink_ff_fd(&sk.base), -1);
+    sink_destroy(&sk.base);            /* must not crash, must not close fd 0 */
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(NULL, 1, NULL, NULL), -EINVAL);
+    return 0;
+}
+
+static int test_sink_kernel_missing_node(void)
+{
+    struct sink_kernel sk;
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    cfg.device_node = "/nonexistent-vpad-ctl-node";
+    EXPECT_EQ_INT(sink_create(&sk.base, &cfg), -ENOENT);
+    EXPECT(!sk.created);
+    sink_destroy(&sk.base);
+    return 0;
+}
+
+static int test_sink_kernel_create_emit_destroy(void)
+{
+    int mod_fd;
+    int sink_fd = seam_open(&mod_fd);
+
+    EXPECT(sink_fd >= 0);
+    struct sink_kernel sk;
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    struct vpad_ctl_create_result res = seam_ok_result(1u);
+
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(&sk, sink_fd, &cfg, &res), 0);
+    EXPECT(sk.created);
+
+    union vpad_ctl_any rec;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_CREATE, &rec), 0);
+    EXPECT_EQ_INT(rec.create.slot, 1); /* from "vpad/slot1" */
+    EXPECT_EQ_INT(rec.create.vendor, 0x045e);
+    EXPECT_EQ_INT(rec.create.product, 0x028e);
+    EXPECT_EQ_INT(rec.create.version, (int)TEST_PAD_VERSION);
+    EXPECT(strcmp((char *)rec.create.name, TEST_PAD_NAME) == 0);
+    EXPECT(strcmp((char *)rec.create.phys, "vpad/slot1") == 0);
+    EXPECT(rec.create.n_abs == VPAD_CTL_MAX_AXES);
+    EXPECT(rec.create.n_keys == 11u);
+    EXPECT(rec.create.n_ff == 2u);
+
+    sink_destroy(&sk.base);            /* must not send DESTROY */
+    /* destroy must NOT send a DESTROY record: pads persist (§5.6). */
+    union vpad_ctl_any extra;
+    EXPECT_EQ_INT(seam_read_record(mod_fd, &extra), -ECONNRESET);
+    close(mod_fd);
+    return 0;
+}
+
+static int test_sink_kernel_emit_batch(void)
+{
+    int mod_fd;
+    int sink_fd = seam_open(&mod_fd);
+    struct sink_kernel sk;
+    struct vpad_ctl_create_result res = seam_ok_result(0u);
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(&sk, sink_fd, &cfg, &res), 0);
+    union vpad_ctl_any rec;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_CREATE, &rec), 0);
+
+    struct gamepad_state st;
+    gamepad_state_neutral(&st);
+    st.buttons = 1u;                   /* A pressed */
+    st.lx = -12345;
+    EXPECT_EQ_INT(sink_emit(&sk.base, &st), 0);
+
+    const size_t want = VPAD_BTN_COUNT + VPAD_CTL_MAX_AXES + 1u;
+    static union vpad_ctl_any recs[VPAD_BTN_COUNT + VPAD_CTL_MAX_AXES + 1u];
+    size_t got = 0u;
+    while (got < want) {
+        int rc = seam_read_record(mod_fd, &recs[got]);
+        if (rc <= 0) {
+            break;
+        }
+        got++;
+    }
+    EXPECT_EQ_INT((int)got, (int)want);
+    if (got == want) {
+        EXPECT_EQ_INT(recs[0].emit.ev_type, EV_KEY);
+        EXPECT_EQ_INT(recs[0].emit.ev_code, BTN_SOUTH);
+        EXPECT_EQ_INT(recs[0].emit.value, 1);
+        EXPECT_EQ_INT(recs[0].emit.slot, 1);
+        EXPECT_EQ_INT(recs[1].emit.value, 0);
+        size_t x_idx = VPAD_BTN_COUNT;   /* first axis record: ABS_X */
+        EXPECT_EQ_INT(recs[x_idx].emit.ev_type, EV_ABS);
+        EXPECT_EQ_INT(recs[x_idx].emit.ev_code, ABS_X);
+        EXPECT_EQ_INT(recs[x_idx].emit.value, -12345);
+        const union vpad_ctl_any *last = &recs[want - 1u];
+        EXPECT_EQ_INT(last->emit.ev_type, EV_SYN);
+        EXPECT_EQ_INT(last->emit.ev_code, SYN_REPORT);
+        for (size_t i = 0u; i < want; i++) {
+            EXPECT_EQ_INT(recs[i].emit.type, VPAD_CTL_REC_EMIT);
+        }
+    }
+
+    sink_destroy(&sk.base);
+    close(mod_fd);
+    return 0;
+}
+
+static int test_sink_kernel_create_refused(void)
+{
+    int mod_fd;
+    int sink_fd = seam_open(&mod_fd);
+    struct sink_kernel sk;
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    struct vpad_ctl_create_result res = seam_ok_result(0u);
+
+    res.result = -EEXIST;              /* pad exists with another identity */
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(&sk, sink_fd, &cfg, &res),
+                  -EEXIST);
+    EXPECT(!sk.created);
+    close(sink_fd);                    /* seam did not take ownership */
+
+    union vpad_ctl_any rec;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_CREATE, &rec), 0);
+    close(mod_fd);
+    return 0;
+}
+
+static int test_sink_kernel_emit_eio(void)
+{
+    int mod_fd;
+    int sink_fd = seam_open(&mod_fd);
+    struct sink_kernel sk;
+    struct vpad_ctl_create_result res = seam_ok_result(0u);
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(&sk, sink_fd, &cfg, &res), 0);
+    union vpad_ctl_any rec;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_CREATE, &rec), 0);
+
+    /* The "module" dies: EMIT must report the write error, not hang. */
+    close(mod_fd);
+    /* A socket write to a closed peer raises SIGPIPE; keep the test
+     * process alive to observe the -EPIPE return. */
+    struct sigaction sa_old;
+    struct sigaction sa = {.sa_handler = SIG_IGN};
+
+    sigaction(SIGPIPE, &sa, &sa_old);
+    struct gamepad_state st;
+    gamepad_state_neutral(&st);
+    EXPECT_EQ_INT(sink_emit(&sk.base, &st), -EPIPE);
+    sigaction(SIGPIPE, &sa_old, NULL);
+    sink_destroy(&sk.base);
+    return 0;
+}
+
+static int test_sink_kernel_service_ff(void)
+{
+    int mod_fd;
+    int sink_fd = seam_open(&mod_fd);
+    struct sink_kernel sk;
+    struct vpad_ctl_create_result res = seam_ok_result(0u);
+
+    EXPECT_EQ_INT(sink_kernel_init(&sk), 0);
+    struct sink_config cfg = kernel_test_cfg();
+    EXPECT_EQ_INT(sink_kernel_create_on_fd(&sk, sink_fd, &cfg, &res), 0);
+    union vpad_ctl_any rec;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_CREATE, &rec), 0);
+    EXPECT(sink_ff_fd(&sk.base) >= 0);
+
+    /* Module side: queue one rumble upload request. */
+    static union vpad_ctl_any req;
+    memset(&req, 0, sizeof(req));
+    req.ff_request.type = VPAD_CTL_REC_FF_REQUEST;
+    req.ff_request.slot = 1;
+    req.ff_request.kind = VPAD_CTL_FF_UPLOAD;
+    req.ff_request.request_id = 42u;
+    req.ff_request.effect_id = 3u;
+    req.ff_request.ff_type = FF_RUMBLE;
+    req.ff_request.weak_magnitude = 1000u;
+    req.ff_request.strong_magnitude = 60000u;
+    ssize_t w = write(mod_fd, &req, sizeof(req));
+    EXPECT(w == (ssize_t)sizeof(req));
+
+    struct ff_bridge bridge;
+    ff_bridge_init(&bridge);
+    int rc = sink_service_ff(&sk.base, &bridge);
+    EXPECT_EQ_INT(rc, 1);
+    EXPECT_EQ_INT((int)bridge.n_effects, 1);
+
+    union vpad_ctl_any rep;
+    EXPECT_EQ_INT(seam_expect_record(mod_fd, VPAD_CTL_REC_FF_REPLY, &rep), 0);
+    EXPECT_EQ_INT(rep.ff_reply.kind, VPAD_CTL_FF_UPLOAD);
+    EXPECT_EQ_INT(rep.ff_reply.request_id, 42);
+    EXPECT_EQ_INT(rep.ff_reply.effect_id, 3);
+    EXPECT_EQ_INT(rep.ff_reply.retval, 0);
+
+    /* Nothing pending: service must report 0, never block. */
+    EXPECT_EQ_INT(sink_service_ff(&sk.base, &bridge), 0);
+
+    sink_destroy(&sk.base);
+    close(mod_fd);
+    return 0;
+}
+
 void suite_sink(void)
 {
     RUN(test_sink_uinput_init);
     RUN(test_sink_create_missing_node);
     RUN(test_sink_create_not_uinput);
     RUN(test_sink_uinput_integration);
+    RUN(test_sink_kernel_init);
+    RUN(test_sink_kernel_missing_node);
+    RUN(test_sink_kernel_create_emit_destroy);
+    RUN(test_sink_kernel_emit_batch);
+    RUN(test_sink_kernel_create_refused);
+    RUN(test_sink_kernel_emit_eio);
+    RUN(test_sink_kernel_service_ff);
 }

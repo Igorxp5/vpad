@@ -35,6 +35,7 @@
 #include "physical/mapping.h"
 #include "binding/policy.h"
 #include "virtual/sink.h"
+#include "virtual/sink_kernel.h"
 #include "virtual/sink_uinput.h"
 #include "binding/slot.h"
 #include "physical/source.h"
@@ -965,14 +966,24 @@ static int cmd_doctor(const struct vpad_config *cfg, const char *dir,
     struct doctor_report rep = {0u, 0u};
 
     /* 1. The uinput node must exist and be openable read-write: the FF
-     * bridge reads control events from the pad fds (RESEARCH §6.3). */
+     * bridge reads control events from the pad fds (RESEARCH §6.3). With
+     * `sink = kernel` a missing uinput node is only a note: the daemon
+     * never uses it unless the fallback triggers (§5.6). */
     const char *node = (uinput_node != NULL) ? uinput_node
                                              : VPAD_UINPUT_DEFAULT_PATH;
     struct stat st;
+    bool kernel_sink = (cfg->sink == VPAD_SINK_KERNEL);
     if (stat(node, &st) != 0) {
-        doctor_problem(&rep, "uinput node '%s' is missing (%s): load the "
-                             "module with 'modprobe uinput'", node,
-                       strerror(errno));
+        if (kernel_sink) {
+            doctor_info(&rep, "uinput node '%s' is missing: fine while the "
+                              "kernel sink works; needed for the fallback "
+                              "(load the module with 'modprobe uinput')",
+                        node);
+        } else {
+            doctor_problem(&rep, "uinput node '%s' is missing (%s): load the "
+                                 "module with 'modprobe uinput'", node,
+                           strerror(errno));
+        }
     } else if (access(node, R_OK | W_OK) != 0) {
         doctor_problem(&rep, "uinput node '%s' is not readable+writable "
                              "for this user (%s): create the 'vpad' group, "
@@ -981,6 +992,31 @@ static int cmd_doctor(const struct vpad_config *cfg, const char *dir,
                              "that group", node, strerror(errno));
     } else {
         printf("doctor: ok: uinput node '%s' is accessible\n", node);
+    }
+
+    /* 1b. With `sink = kernel`, the vpad_ctl control node must exist and
+     * be openable read-write (§5.6). */
+    if (kernel_sink) {
+        const char *kn = (cfg->sink_path[0] != '\0') ? cfg->sink_path
+                                                     : VPAD_SINK_KERNEL_DEFAULT_PATH;
+        if (uinput_node != NULL) {
+            kn = uinput_node; /* explicit CLI node wins (mirrors run_daemon) */
+        }
+        if (stat(kn, &st) != 0) {
+            doctor_problem(&rep, "kernel sink node '%s' is missing (%s): "
+                                 "the daemon would fall back to uinput; "
+                                 "load the module ('sudo insmod "
+                                 "kernel/vpad_ctl.ko', see docs/USAGE.md)",
+                           kn, strerror(errno));
+        } else if (access(kn, R_OK | W_OK) != 0) {
+            doctor_problem(&rep, "kernel sink node '%s' is not "
+                                 "readable+writable for this user (%s): "
+                                 "install packaging/99-vpad.rules (grants "
+                                 "GROUP=vpad MODE=0660) and add this user "
+                                 "to that group", kn, strerror(errno));
+        } else {
+            printf("doctor: ok: kernel sink node '%s' is accessible\n", kn);
+        }
     }
 
     /* 2. The evdev directory and its nodes must be readable. */
@@ -1077,9 +1113,43 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
 {
     ctx->cfg = cfg;
 
-    int rc = slot_manager_init_backend(&ctx->slots, cfg,
-                                       &sink_uinput_backend,
-                                       ctx->uinput_path);
+    /* A virtual pad node can vanish while we write a state batch (device
+     * removal, module unload): write() would raise SIGPIPE and kill the
+     * daemon. Ignore it so the write fails with -EPIPE and the event loop
+     * keeps running (docs/ARCHITECTURE.md §5.4). */
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        log_warn("ignoring SIGPIPE failed: %s", strerror(errno));
+    }
+
+    /* Sink backend selection (§5.6): uinput is the default; `sink =
+     * kernel` uses the vpad_ctl module and falls back to uinput with a
+     * logged error when the module's node is not usable. */
+    const struct sink_backend *backend = &sink_uinput_backend;
+    const char *node = ctx->uinput_path;
+    int rc = 0;
+    if (cfg->sink == VPAD_SINK_KERNEL) {
+        const char *kn = (cfg->sink_path[0] != '\0') ? cfg->sink_path
+                                                     : VPAD_SINK_KERNEL_DEFAULT_PATH;
+        if (ctx->uinput_path != NULL) {
+            kn = ctx->uinput_path; /* explicit CLI node wins (tests) */
+        }
+        rc = slot_manager_init_backend(&ctx->slots, cfg, &sink_kernel_backend,
+                                       kn);
+        if (rc == 0) {
+            backend = &sink_kernel_backend;
+            node = kn;
+            log_info("sink backend: kernel (vpad_ctl, node '%s')", kn);
+        } else {
+            log_error("the kernel sink is unavailable via node '%s' (%s): "
+                      "falling back to uinput; load the vpad_ctl module "
+                      "and install its udev rule (see docs/USAGE.md)",
+                      kn, strerror(-rc));
+            rc = 0;
+        }
+    }
+    if (backend == &sink_uinput_backend) {
+        rc = slot_manager_init_backend(&ctx->slots, cfg, backend, node);
+    }
     if (rc != 0) {
         log_error("cannot create the virtual pads: %s", strerror(-rc));
         return 1;

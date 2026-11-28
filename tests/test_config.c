@@ -332,6 +332,75 @@ static int test_grab_failed(void)
     return 0;
 }
 
+/* --- sink backend key (docs/ARCHITECTURE.md §5.6) --------------------------- */
+
+static int test_sink_key(void)
+{
+    if (ensure_base() != 0) {
+        SKIP("cannot create temp dir");
+    }
+    const char *path = write_file("sinkok.ini",
+        "[general]\nsink = KERNEL\nsink_path = /tmp/vpad-ctl-unittest\n");
+    EXPECT(path != NULL);
+    struct vpad_config cfg;
+    config_set_defaults(&cfg);
+    struct vpad_config_error err;
+    EXPECT_EQ_INT(config_load_file(&cfg, path, false, &err), 0);
+    EXPECT_EQ_INT(cfg.sink, VPAD_SINK_KERNEL);
+    EXPECT(strcmp(cfg.sink_path, "/tmp/vpad-ctl-unittest") == 0);
+
+    /* Default is uinput with no path override. */
+    config_set_defaults(&cfg);
+    EXPECT_EQ_INT(cfg.sink, VPAD_SINK_UINPUT);
+    EXPECT(cfg.sink_path[0] == '\0');
+
+    /* Invalid values are fatal with a clear message. */
+    path = write_file("sinkbad.ini", "[general]\nsink = uhid\n");
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, path, false, &err) != 0);
+    EXPECT(strstr(err.message, "invalid value for 'sink'") != NULL);
+
+    path = write_file("sinkpathrel.ini", "[general]\nsink_path = rel/node\n");
+    EXPECT(path != NULL);
+    config_set_defaults(&cfg);
+    EXPECT(config_load_file(&cfg, path, false, &err) != 0);
+    EXPECT(strstr(err.message, "invalid value for 'sink_path'") != NULL);
+
+    enum vpad_sink_backend backend = VPAD_SINK_UINPUT;
+    EXPECT_EQ_INT(config_sink_backend_from_string("kernel", &backend), 0);
+    EXPECT_EQ_INT(backend, VPAD_SINK_KERNEL);
+    EXPECT_EQ_INT(config_sink_backend_from_string("Uinput", &backend), 0);
+    EXPECT_EQ_INT(backend, VPAD_SINK_UINPUT);
+    EXPECT_EQ_INT(config_sink_backend_from_string("uhid", &backend), -1);
+    EXPECT_EQ_INT(config_sink_backend_from_string(NULL, &backend), -1);
+    EXPECT_EQ_INT(config_sink_backend_from_string("kernel", NULL), -1);
+    EXPECT(strcmp(config_sink_backend_name(VPAD_SINK_UINPUT), "uinput") == 0);
+    EXPECT(strcmp(config_sink_backend_name(VPAD_SINK_KERNEL), "kernel") == 0);
+
+    /* config_print shows the effective value (used by --check-config). */
+    config_set_defaults(&cfg);
+    cfg.sink = VPAD_SINK_KERNEL;
+    char tmppath[512];
+    snprintf(tmppath, sizeof(tmppath), "%s/sinkprint.ini", t_base);
+    FILE *f = fopen(tmppath, "w");
+    EXPECT(f != NULL);
+    config_print(&cfg, f);
+    if (fclose(f) != 0) {
+        SKIP("print file close failed");
+    }
+    f = fopen(tmppath, "r");
+    EXPECT(f != NULL);
+    char buf[4096];
+    size_t got = fread(buf, 1, sizeof(buf) - 1u, f);
+    buf[got] = '\0';
+    if (fclose(f) != 0) {
+        SKIP("print file re-read failed");
+    }
+    EXPECT(strstr(buf, "sink = kernel\n") != NULL);
+    return 0;
+}
+
 /* --- query socket key (docs/ARCHITECTURE.md §4.6) --------------------------- */
 
 static int test_socket_key(void)
@@ -901,6 +970,7 @@ void suite_config(void)
     RUN(test_malformed_reports_file_and_line);
     RUN(test_invalid_values);
     RUN(test_grab_failed);
+    RUN(test_sink_key);
     RUN(test_socket_key);
     RUN(test_undefined_profile_reference);
     RUN(test_slot_section_exceeds_slots);

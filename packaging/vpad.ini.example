@@ -32,10 +32,20 @@ log_level = info
 #   skip     - warn and ignore the device (default)
 #   continue - warn and read it without exclusive access
 # grab_failed = skip
+# Output sink backend (docs/ARCHITECTURE.md §5.6):
+#   uinput - /dev/uinput, the default; pads live and die with the daemon
+#   kernel - the optional vpad_ctl module (kernel/vpad_ctl.c): pads are
+#            owned by the kernel and survive daemon restarts; the daemon
+#            falls back to uinput with a logged error when the module is
+#            not loaded. Loading the module is never required.
+# sink = uinput
+# Control-node override for the sink backend (default /dev/uinput or
+# /dev/vpad-ctl depending on sink):
+# sink_path = /dev/vpad-ctl
 
 [slot1]
-# Per-slot bind is reserved for future per-slot policies (it warns when
-# set to anything but the default); auto_bind above selects the policy.
+# Pin this slot's policy is not per-slot: auto_bind above selects the
+# policy for all slots. A [device "..."] slot = key below pins a unit.
 bind = first-free
 # auto selects the first [profile:...] whose match = tokens hit the
 # physical unit; when none match, the built-in 'generic' profile is used

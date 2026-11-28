@@ -208,6 +208,32 @@ int config_grab_failure_from_string(const char *text,
     return -1;
 }
 
+const char *config_sink_backend_name(enum vpad_sink_backend backend)
+{
+    switch (backend) {
+    case VPAD_SINK_UINPUT: return "uinput";
+    case VPAD_SINK_KERNEL: return "kernel";
+    }
+    return "unknown";
+}
+
+int config_sink_backend_from_string(const char *text,
+                                    enum vpad_sink_backend *out)
+{
+    if (text == NULL || out == NULL) {
+        return -1;
+    }
+    if (util_str_ieq(text, "uinput")) {
+        *out = VPAD_SINK_UINPUT;
+        return 0;
+    }
+    if (util_str_ieq(text, "kernel")) {
+        *out = VPAD_SINK_KERNEL;
+        return 0;
+    }
+    return -1;
+}
+
 /* Default query-socket path (§4.6): $XDG_RUNTIME_DIR/vpad/daemon.sock
  * when XDG_RUNTIME_DIR is set and absolute, /run/vpad/daemon.sock
  * otherwise (the latter needs write permission on /run, typically
@@ -1031,6 +1057,34 @@ static int handle_general_key(struct parser *p, const char *key,
         }
         return 0;
     }
+    if (strcmp(key, "sink") == 0) {
+        if (config_sink_backend_from_string(value, &p->cfg->sink) != 0) {
+            set_error(p, line,
+                      "invalid value for 'sink': '%s' "
+                      "(expected uinput or kernel)",
+                      value);
+            return -EINVAL;
+        }
+        return 0;
+    }
+    if (strcmp(key, "sink_path") == 0) {
+        if (value[0] != '/') {
+            set_error(p, line,
+                      "invalid value for 'sink_path': '%s' "
+                      "(expected an absolute device node path)",
+                      value);
+            return -EINVAL;
+        }
+        if (strlen(value) > VPAD_SOCKET_PATH_MAX) {
+            set_error(p, line,
+                      "invalid value for 'sink_path': path too long "
+                      "(%zu characters, maximum %d)",
+                      strlen(value), VPAD_SOCKET_PATH_MAX);
+            return -EINVAL;
+        }
+        snprintf(p->cfg->sink_path, sizeof(p->cfg->sink_path), "%s", value);
+        return 0;
+    }
     if (strcmp(key, "socket") == 0) {
         if (strcmp(value, "none") == 0) {
             p->cfg->socket_disabled = true;
@@ -1436,6 +1490,7 @@ void config_print(const struct vpad_config *cfg, FILE *out)
     fprintf(out, "auto_bind = %s\n", config_bind_policy_name(cfg->auto_bind));
     fprintf(out, "grab_failed = %s\n",
             config_grab_failure_name(cfg->grab_failed));
+    fprintf(out, "sink = %s\n", config_sink_backend_name(cfg->sink));
     if (cfg->socket_disabled) {
         fprintf(out, "query socket = (disabled)\n");
     } else {

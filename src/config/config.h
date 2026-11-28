@@ -35,8 +35,8 @@
 #define VPAD_PROFILE_BUILTIN_GENERIC "generic"
 
 /* Binding policy named by `bind =` / `auto_bind =`. All three are
- * implemented (docs/ARCHITECTURE.md §6); per-slot `bind =` is parsed but
- * not effective yet (auto_bind selects the policy for all slots). */
+ * implemented (docs/ARCHITECTURE.md §6). Per-slot `bind =` is parsed but
+ * not effective: auto_bind selects the policy for all slots (§6.2). */
 enum vpad_bind_policy {
     VPAD_BIND_FIRST_FREE = 0,
     VPAD_BIND_STICKY,
@@ -58,6 +58,23 @@ enum vpad_grab_failure {
     VPAD_GRAB_FAILED_SKIP = 0,
     VPAD_GRAB_FAILED_CONTINUE,
 };
+
+/* Output sink backend named by `sink =` (docs/ARCHITECTURE.md §5.6).
+ *   uinput - /dev/uinput, the default (pads live and die with the daemon)
+ *   kernel - the optional vpad_ctl module: pads are owned by the kernel
+ *            and survive daemon restarts. The daemon falls back to
+ *            uinput with a logged error when the module is unavailable.
+ * Config keys: [general] sink, sink_path. */
+enum vpad_sink_backend {
+    VPAD_SINK_UINPUT = 0,
+    VPAD_SINK_KERNEL,
+};
+
+/* Name/parse helpers for the sink backend. from_string returns 0 on
+ * success, -1 for unknown values. */
+const char *config_sink_backend_name(enum vpad_sink_backend backend);
+int config_sink_backend_from_string(const char *text,
+                                    enum vpad_sink_backend *out);
 
 /* Virtual controls addressable in [profile:...] sections. The lower
  * case key spellings are a,b,x,y,lb,rb,back,start,guide,ls,rs,
@@ -150,6 +167,10 @@ struct vpad_config {
     enum vpad_log_level log_level;
     enum vpad_bind_policy auto_bind;   /* default bind for undefined slots */
     enum vpad_grab_failure grab_failed; /* EVIOCGRAB failure behavior */
+    /* Output sink backend (§5.6). sink_path is the control-node override
+     * (empty = backend default: /dev/uinput or /dev/vpad-ctl). */
+    enum vpad_sink_backend sink;
+    char sink_path[VPAD_SOCKET_PATH_MAX + 1];
     /* Daemon query socket (docs/ARCHITECTURE.md §4.6). Default:
      * $XDG_RUNTIME_DIR/vpad/daemon.sock when XDG_RUNTIME_DIR is an
      * absolute path, /run/vpad/daemon.sock otherwise. `socket = none`

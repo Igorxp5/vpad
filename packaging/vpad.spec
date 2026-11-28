@@ -84,6 +84,7 @@ fi
 %dir /etc/vpad
 /etc/vpad/vpad.ini.example
 %{_prefix}/lib/udev/rules.d/99-vpad.rules
+%{_prefix}/lib/udev/rules.d/99-vpad-ctl.rules
 %{_prefix}/lib/systemd/user/vpad.service
 %{_prefix}/lib/sysusers.d/vpad.conf
 

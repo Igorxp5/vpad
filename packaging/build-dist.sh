@@ -34,7 +34,7 @@ tarball="$OUT_DIR/vpad-$version.tar.gz"
 mkdir -p "$OUT_DIR"
 
 # Only tracked sources; never ship build artifacts or local state.
-members="Makefile VERSION LICENSE README.md AGENTS.md src tests docs packaging"
+members="Makefile VERSION LICENSE README.md AGENTS.md src tests docs packaging kernel"
 
 tmp=$(mktemp "${TMPDIR:-/tmp}/vpad-dist.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
