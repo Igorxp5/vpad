@@ -596,7 +596,8 @@ static int test_map_client_helper(void)
             _exit(1);
         }
         char c;
-        (void)read(go[0], &c, 1);           /* wait for the parent */
+        if (read(go[0], &c, 1) != 1)       /* wait for the parent */
+            _exit(2);
         ipc_client_map_end(lfd);
         _exit(0);
     }
