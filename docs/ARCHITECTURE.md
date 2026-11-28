@@ -225,10 +225,12 @@ virtual pad as a batch followed by one `EV_SYN`/`SYN_REPORT`.
 | `source_evdev` | Open/read/grab physical evdev device; resync state |
 | `mapping` | Convert physical controls to normalized gamepad state |
 | `slot` | Own N virtual pads and their bound sources |
-| `policy` | Choose a slot for a source; first-free now, sticky/fixed later |
+| `policy` | Choose a slot for a source; first-free, sticky, fixed (§6) |
 | `sink` | Abstract output device |
 | `sink_uinput` | Create/emit Xbox 360 uinput device; handle FF callbacks |
 | `ff` | Translate virtual FF effects to physical FF |
+| `config_edit` | Merge/upsert `[device]`/`[profile:]` sections in INI text |
+| `wizard` | `vpad map` interactive mapping state machine |
 | `main` | CLI, signal handling, event loop, lifecycle |
 
 ### 3.4 Interfaces
@@ -1082,6 +1084,44 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   and active profile per slot); when not reachable it prints a clear
   `daemon: not reachable at '<path>'` note and keeps the offline view.
   Exit code stays 0 either way (§4.6).
+- `vpad attach <device-key> --profile <name> [--config F] [--input-dir
+  DIR] [--yes]` (M5) attaches an existing profile to a controller:
+  it validates the key (§4.4 grammar) and the profile name (must be a
+  declared `[profile:...]` section; `auto` and the built-ins are not
+  attachable), requires at least one *connected candidate* device to
+  match the key (same classification as the daemon), then merges a
+  `[device "<key>"]` section with `profile = <name>` into the user
+  config using the config editor: an existing section's other keys (for
+  example `slot =`) are preserved. Write target: `--config` path, else
+  the loaded user file, else the first writable §4.1 candidate; `/etc`
+  is always refused. An existing section is not overwritten without
+  confirmation (prompt on stdin, or `--yes`). Exit `0` on success, `1`
+  on unknown profile / no matching controller / refusal / I/O error,
+  `2` on usage.
+- `vpad map [device-key] [--profile <name>] [--config F] [--input-dir
+  DIR] [--timeout <s>] [--yes]` (M5) creates a profile interactively
+  from a connected controller and attaches it. Target selection: the
+  given key, else the only connected candidate (0 or multiple candidates
+  fail with a clear listing). The profile name defaults to
+  `custom-<vid><pid>`. The wizard then walks all 23 virtual controls in
+  config-key order: for each it prompts, waits up to `--timeout` seconds
+  (default 10) for a press on the device (`EV_KEY` value 1 or `EV_ABS`
+  value != 0, taken after `EVIOCGRAB` on the node) or a stdin command
+  (`n`/anything = skip, `q` = cancel), rejects duplicate codes
+  (re-prompts), and records the canonical symbolic evdev name. On
+  completion it writes `[profile:<name>]` (a `match = <canonical key>`
+  line plus one `key = CODE` line per recorded control) and the
+  `[device "<canonical key>"]` attach through the same editor and the
+  same target/overwrite rules as `attach`. Cancel or timeout write
+  nothing. Exit `0`/`1`/`2` as for `attach`. The wizard state machine is
+  unit-testable without hardware (fd seam over a pipe).
+- The config editor (`src/config/edit.c`) is pure text transformation:
+  it preserves comments and unrelated sections, normalizes the trailing
+  newline, and reports whether the target section already existed so
+  the CLI can ask before overwriting. A `--config` file that does not
+  exist yet is accepted for `attach`/`map` only (it is the file to
+  create); every other invocation still fails on a missing explicit
+  config.
 - Positional subcommands are mutually exclusive and combined with the
   global config options; unknown or duplicated subcommands exit `2`.
 
@@ -1281,7 +1321,17 @@ No hardware required:
   rejection, and full server/client tests over AF_UNIX in a temp dir
   (0600 socket mode, sequential clients, stale socket reclamation,
   live-listener conflict, malformed/oversized/truncated requests,
-  mid-request disconnects, path-length limits).
+  mid-request disconnects, path-length limits);
+- config editor (§8): append to empty/preserved content, in-place
+  `profile =` replacement keeping other keys, missing-key insertion,
+  no-overwrite mode, exact-key section matching, trailing-newline
+  normalization, invalid names/keys/body lines, small-destination
+  `-ERANGE`;
+- map wizard (§8): control order, skip walk, record+render (mid-walk
+  unvisited controls are not rendered), duplicate-code `-EEXIST`
+  rejection, skipped controls hold no code, unnamed codes rejected,
+  and `wizard_wait_press` over a pipe (ignores releases/SYN/neutral,
+  reports EOF as `-EIO`, never hangs).
 
 ### 12.2 Integration tests
 
@@ -1332,6 +1382,22 @@ daemon reclaims a stale socket file placed at its `--socket` path,
 `vpad list --socket` prints the live binding table over the running
 daemon's socket, and a clean SIGTERM shutdown leaves no socket file
 behind.
+
+The gated block also covers the write-side CLI (§8): `vpad attach`
+against a live fake source merges the `[device]` section into the
+config, the freshly written config both parses (`--check-config`) and
+applies (the daemon logs the device-section profile override for the
+fake source), re-running attach without confirmation refuses and leaves
+the file, and `--yes` overwrites. `vpad map` runs the full wizard
+against a fake source started with `--press-seq` (one press per second
+in wizard control order): the written config contains the
+`[profile:...]` section with the expected symbolic codes (`a =
+BTN_SOUTH` ... `rt_button = BTN_TR2`), parses, and carries the attach;
+`q` on stdin cancels without writing, and a controller that never
+presses aborts after `--timeout` seconds without writing. The attach/map
+error paths (missing key/profile, invalid key/profile name, unknown
+profile, no matching or no connected controller, bad `--timeout`) are
+covered without any hardware.
 
 The CLI suite also covers `vpad doctor` deterministically
 without hardware (pinned exit codes: a `/dev/null` stand-in uinput node

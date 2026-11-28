@@ -25,6 +25,9 @@
  *   2  usage error
  */
 #include "config/config.h"
+#include "config/edit.h"
+#include "cli/wizard.h"
+#include "core/util.h"
 #include "physical/hotplug.h"
 #include "virtual/identity.h"
 #include "control/ipc.h"
@@ -40,12 +43,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -61,6 +66,9 @@
 
 /* Fixed source table: no heap allocation in the event hot path. */
 #define VPAD_MAX_SOURCES 16u
+
+/* Default per-control wait of the `vpad map` wizard, in seconds. */
+#define WIZ_TIMEOUT_DEFAULT_S 10u
 
 /* Virtual pad identity (docs/ARCHITECTURE.md §5.1); mirrors slot.c. */
 #define VPAD_PAD_VENDOR      0x045eu
@@ -112,6 +120,10 @@ static void usage(FILE *out, const char *prog)
             "       %s list [--config <path>] [--input-dir <dir>]\n"
             "       %s doctor [--config <path>] [--input-dir <dir>]\n"
             "                    [--uinput-path <path>]\n"
+            "       %s attach <device-key> --profile <name>\n"
+            "                    [--config <path>] [--input-dir <dir>] [--yes]\n"
+            "       %s map [device-key] [--profile <name>] [--config <path>]\n"
+            "                    [--input-dir <dir>] [--timeout <s>] [--yes]\n"
             "\n"
             "subcommands:\n"
             "  discover            probe the input directory and report\n"
@@ -126,12 +138,26 @@ static void usage(FILE *out, const char *prog)
             "                      node access, input device permissions,\n"
             "                      Steam Input pads and config sanity\n"
             "                      (exit 0 = no problems, 1 = problems)\n"
+            "  attach              attach an existing profile to a\n"
+            "                      connected controller by merging a\n"
+            "                      [device \"<key>\"] section into the user\n"
+            "                      config (never writes /etc)\n"
+            "  map                 create a new profile interactively: walk\n"
+            "                      the virtual controls, ask for a press on\n"
+            "                      the physical controller, then write the\n"
+            "                      [profile:...] section and the attach\n"
             "\n"
             "options:\n"
             "  -c, --config <path>   use this config file (must exist)\n"
             "  -C, --check-config    validate and print the effective config\n"
             "      --input-dir <dir> evdev directory for discover/list\n"
             "                        (default %s)\n"
+            "      --profile <name>  attach: profile to attach (required);\n"
+            "                        map: name for the new profile\n"
+            "      --timeout <s>     map: seconds to wait per control\n"
+            "                        (default %u)\n"
+            "      --yes             attach/map: overwrite existing sections\n"
+            "                        without asking\n"
             "      --socket <path>   daemon query socket path override\n"
             "                        ('none' disables it; default comes\n"
             "                        from [general] socket, see the docs)\n"
@@ -145,7 +171,8 @@ static void usage(FILE *out, const char *prog)
             "Config precedence: --config > $VPAD_CONFIG >\n"
             "$XDG_CONFIG_HOME/vpad/vpad.ini > ~/.config/vpad/vpad.ini >\n"
             "/etc/vpad/vpad.ini\n",
-            prog, prog, prog, prog, "/dev/input", VPAD_UINPUT_DEFAULT_PATH);
+            prog, prog, prog, prog, prog, prog, "/dev/input",
+            WIZ_TIMEOUT_DEFAULT_S, VPAD_UINPUT_DEFAULT_PATH);
 }
 
 /* Blocks SIGINT/SIGTERM in the whole process and installs a signalfd so
@@ -1112,12 +1139,630 @@ static int run_daemon(const struct vpad_config *cfg, struct daemon_ctx *ctx)
     return exit_code;
 }
 
+/* ---------------------------------------------------------------------------
+ *  Write-side CLI: `vpad attach` and `vpad map` (docs/ARCHITECTURE.md §12.5).
+ *  Both merge sections into the user's own config file (never /etc) using
+ *  the config editor, and both refuse to overwrite an existing section
+ *  without confirmation (--yes skips the prompt).
+ * ------------------------------------------------------------------------ */
+
+struct cli_candidate {
+    char path[PATH_MAX];
+    char name[64];
+    char key[VPAD_IDENTITY_KEY_MAX];
+    uint16_t vendor;
+    uint16_t product;
+};
+
+/* Collect candidate joystick devices (same classification as the daemon),
+ * optionally only those matching `filter`. Nodes are visited in sorted
+ * order so device selection is deterministic. */
+static int cli_scan_candidates(const char *dir,
+                               const struct vpad_identity_ref *filter,
+                               struct cli_candidate *out, size_t out_max,
+                               size_t *out_n)
+{
+    char names[32][64];
+    size_t nn = 0u;
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        fprintf(stderr, "vpad: cannot open input directory '%s': %s\n", dir,
+                strerror(errno));
+        return -1;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "event", 5) != 0) {
+            continue;
+        }
+        if (strlen(ent->d_name) >= sizeof(names[0])) {
+            continue;
+        }
+        if (nn < 32u) {
+            memcpy(names[nn], ent->d_name, strlen(ent->d_name) + 1u);
+            nn++;
+        }
+    }
+    closedir(d);
+
+    /* insertion sort by name: small n, deterministic order */
+    for (size_t i = 1u; i < nn; i++) {
+        char tmp[64];
+        memcpy(tmp, names[i], sizeof(tmp));
+        size_t j = i;
+        while (j > 0u && strcmp(names[j - 1u], tmp) > 0) {
+            memcpy(names[j], names[j - 1u], sizeof(names[0]));
+            j--;
+        }
+        memcpy(names[j], tmp, sizeof(tmp));
+    }
+
+    *out_n = 0u;
+    for (size_t i = 0u; i < nn; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        struct evdev_probe probe;
+        if (probe_node_readonly(path, &probe) != 0) {
+            continue;
+        }
+        if (probe_exclusion_reason(&probe) != NULL) {
+            continue;
+        }
+        struct vpad_device_info info;
+        source_evdev_info_from_probe(&probe, &info);
+        if (filter != NULL && !identity_matches(filter, &info)) {
+            continue;
+        }
+        if (*out_n >= out_max) {
+            return -ENOSPC;
+        }
+        struct cli_candidate *c = &out[*out_n];
+        snprintf(c->path, sizeof(c->path), "%s", path);
+        snprintf(c->name, sizeof(c->name), "%s", probe.name);
+        c->vendor = probe.vendor;
+        c->product = probe.product;
+        if (identity_build_canonical(&info, c->key) != 0) {
+            snprintf(c->key, sizeof(c->key), "name:%s", probe.name);
+        }
+        (*out_n)++;
+    }
+    return 0;
+}
+
+/* Picks the config file attach/map may write: the --config path when
+ * given, else the loaded user file, else the first writable candidate
+ * from the §4.1 chain. A resolved /etc path is rejected: these commands
+ * never write system configuration. */
+static int cli_config_target(const struct vpad_config *cfg,
+                             const char *cli_path,
+                             char out_path[VPAD_CONFIG_PATH_MAX])
+{
+    if (cli_path != NULL) {
+        snprintf(out_path, VPAD_CONFIG_PATH_MAX, "%s", cli_path);
+    } else if (cfg->from_file) {
+        snprintf(out_path, VPAD_CONFIG_PATH_MAX, "%s", cfg->path);
+    } else {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        bool xdg_ok = xdg != NULL && xdg[0] == '/';
+        const char *home = getenv("HOME");
+        bool home_ok = home != NULL && home[0] == '/';
+        struct stat st;
+        if (xdg_ok &&
+            snprintf(out_path, VPAD_CONFIG_PATH_MAX,
+                     "%s/vpad/vpad.ini", xdg) < (int)VPAD_CONFIG_PATH_MAX &&
+            stat(out_path, &st) == 0) {
+            /* existing user config wins */
+        } else if (home_ok &&
+                   snprintf(out_path, VPAD_CONFIG_PATH_MAX,
+                            "%s/.config/vpad/vpad.ini", home) <
+                           (int)VPAD_CONFIG_PATH_MAX &&
+                   stat(out_path, &st) == 0) {
+            /* existing user config wins */
+        } else if (stat("/etc/vpad/vpad.ini", &st) == 0) {
+            fprintf(stderr, "vpad: refusing to write '/etc/vpad/vpad.ini': "
+                            "attach/map only edit the user config; pass "
+                            "--config <path> to choose one\n");
+            return -1;
+        } else if (xdg_ok) {
+            snprintf(out_path, VPAD_CONFIG_PATH_MAX, "%s/vpad/vpad.ini", xdg);
+        } else if (home_ok) {
+            snprintf(out_path, VPAD_CONFIG_PATH_MAX,
+                     "%s/.config/vpad/vpad.ini", home);
+        } else {
+            fprintf(stderr, "vpad: cannot determine a user config path "
+                            "(set XDG_CONFIG_HOME or HOME, or pass "
+                            "--config <path>)\n");
+            return -1;
+        }
+    }
+    if (strncmp(out_path, "/etc/", 5u) == 0) {
+        fprintf(stderr, "vpad: refusing to write '%s': attach/map only edit "
+                        "the user config, never /etc\n", out_path);
+        return -1;
+    }
+    return 0;
+}
+
+/* mkdir -p on the directory of path. */
+static int cli_ensure_parent_dir(const char *path)
+{
+    char dir[VPAD_CONFIG_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash == NULL || slash == dir) {
+        return 0;
+    }
+    *slash = '\0';
+    char acc[VPAD_CONFIG_PATH_MAX];
+    snprintf(acc, sizeof(acc), "%s", dir);
+    for (char *p = acc + 1u; *p != '\0'; p++) {
+        if (*p != '/') {
+            continue;
+        }
+        *p = '\0';
+        if (acc[1] != '\0' && mkdir(acc, 0777) != 0 && errno != EEXIST) {
+            return -errno;
+        }
+        *p = '/';
+    }
+    if (mkdir(acc, 0777) != 0 && errno != EEXIST) {
+        return -errno;
+    }
+    return 0;
+}
+
+static int cli_read_file(const char *path, char *buf, size_t buf_size,
+                         size_t *out_len)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) {
+            buf[0] = '\0';
+            *out_len = 0u;
+            return 0;
+        }
+        int err = errno;
+        fprintf(stderr, "vpad: cannot read '%s': %s\n", path, strerror(err));
+        return -err;
+    }
+    size_t len = 0u;
+    for (;;) {
+        ssize_t n = read(fd, buf + len, buf_size - 1u - len);
+        if (n < 0) {
+            int err = errno;
+            close(fd);
+            fprintf(stderr, "vpad: cannot read '%s': %s\n", path,
+                    strerror(err));
+            return -err;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+        if (len + 1u >= buf_size) {
+            close(fd);
+            fprintf(stderr, "vpad: config file '%s' is too large to edit "
+                            "(maximum %u bytes)\n", path,
+                    VPAD_EDIT_CONTENT_MAX);
+            return -EFBIG;
+        }
+    }
+    close(fd);
+    buf[len] = '\0';
+    *out_len = len;
+    return 0;
+}
+
+static int cli_write_file_atomic(const char *path, const char *text)
+{
+    char tmp[VPAD_CONFIG_PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        int err = errno;
+        fprintf(stderr, "vpad: cannot write '%s': %s\n", tmp, strerror(err));
+        return -err;
+    }
+    size_t len = strlen(text);
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+        if (n < 0) {
+            int err = errno;
+            close(fd);
+            unlink(tmp);
+            fprintf(stderr, "vpad: cannot write '%s': %s\n", tmp,
+                    strerror(err));
+            return -err;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0) {
+        int err = errno;
+        unlink(tmp);
+        fprintf(stderr, "vpad: cannot close '%s': %s\n", tmp, strerror(err));
+        return -err;
+    }
+    if (rename(tmp, path) != 0) {
+        int err = errno;
+        unlink(tmp);
+        fprintf(stderr, "vpad: cannot replace '%s': %s\n", path,
+                strerror(err));
+        return -err;
+    }
+    return 0;
+}
+
+static bool cli_confirm(const char *question_with_suffix)
+{
+    printf("%s", question_with_suffix);
+    fflush(stdout);
+    char line[256];
+    if (fgets(line, sizeof(line), stdin) == NULL) {
+        return false;
+    }
+    return strcmp(line, "y\n") == 0 || strcmp(line, "Y\n") == 0 ||
+           strcmp(line, "yes\n") == 0;
+}
+
+/* `vpad attach <device-key> --profile <name>`: attach an existing
+ * profile to a controller by merging a [device "..."] section into the
+ * user config (docs/PLAN.md M5, docs/ARCHITECTURE.md §12.5). */
+static int cmd_attach(const struct vpad_config *cfg, const char *input_dir,
+                      const char *cli_path, const char *key_text,
+                      const char *profile, bool assume_yes)
+{
+    if (key_text == NULL || key_text[0] == '\0') {
+        fprintf(stderr, "vpad: attach expects a device key, for example "
+                        "'vidpid:045e:028e' (see 'vpad discover')\n");
+        return 2;
+    }
+    if (profile == NULL || profile[0] == '\0') {
+        fprintf(stderr, "vpad: attach expects --profile <name>\n");
+        return 2;
+    }
+
+    struct vpad_identity_ref ref;
+    if (identity_parse(key_text, &ref) != 0) {
+        fprintf(stderr, "vpad: invalid device key '%s': expected "
+                        "scheme:pattern with scheme uniq, serial, path, "
+                        "vidpid or name (for example 'uniq:aa:bb:cc:dd:ee:ff')\n",
+                key_text);
+        return 2;
+    }
+    if (strcmp(profile, "auto") == 0 ||
+        !config_profile_is_known(cfg, profile)) {
+        fprintf(stderr, "vpad: unknown profile '%s': name a declared "
+                        "[profile:...] section ('auto' and the built-in "
+                        "profiles are not attachable)\n", profile);
+        return 1;
+    }
+
+    struct cli_candidate cand[8];
+    size_t n = 0u;
+    if (cli_scan_candidates(input_dir, &ref, cand,
+                            sizeof(cand) / sizeof(cand[0]), &n) != 0) {
+        return 1;
+    }
+    if (n == 0u) {
+        fprintf(stderr, "vpad: no connected controller matches '%s': "
+                        "connect it first (see 'vpad discover')\n", key_text);
+        return 1;
+    }
+
+    char target[VPAD_CONFIG_PATH_MAX];
+    if (cli_config_target(cfg, cli_path, target) != 0) {
+        return 1;
+    }
+
+    static char text[VPAD_EDIT_CONTENT_MAX + 1u];
+    static char edited[VPAD_EDIT_CONTENT_MAX + 1u];
+    size_t len = 0u;
+    if (cli_read_file(target, text, sizeof(text), &len) != 0) {
+        return 1;
+    }
+
+    bool had_section = false;
+    int rc = config_edit_device(edited, sizeof(edited), text, key_text,
+                                profile, false, &had_section);
+    if (rc < 0) {
+        fprintf(stderr, "vpad: cannot edit '%s': %s\n", target, strerror(-rc));
+        return 1;
+    }
+    if (had_section) {
+        /* generous size: worst case is the full format expansion, so
+         * snprintf can never truncate the prompt */
+        char question[4608];
+        snprintf(question, sizeof(question),
+                 "config '%s' already has [device \"%s\"]: attach profile "
+                 "'%s' anyway and replace its profile key? [y/N] ",
+                 target, key_text, profile);
+        if (!assume_yes && !cli_confirm(question)) {
+            fprintf(stderr, "vpad: refusing to overwrite the existing "
+                            "device section without confirmation (use "
+                            "--yes)\n");
+            return 1;
+        }
+        rc = config_edit_device(edited, sizeof(edited), text, key_text,
+                                profile, true, &had_section);
+        if (rc < 0) {
+            fprintf(stderr, "vpad: cannot edit '%s': %s\n", target,
+                    strerror(-rc));
+            return 1;
+        }
+    }
+    if (cli_ensure_parent_dir(target) != 0 ||
+        cli_write_file_atomic(target, edited) != 0) {
+        return 1;
+    }
+    printf("attached profile '%s' to '%s' in '%s' (%zu device(s) "
+           "currently match)\n", profile, key_text, target, n);
+    printf("the daemon reloads this on restart or when it watches the "
+           "config; run 'vpad list --config %s' to review\n", target);
+    return 0;
+}
+
+/* `vpad map [device-key] [--profile <name>]`: walk the virtual controls,
+ * ask for a press on the physical controller, then write the new
+ * [profile:...] section and the [device "..."] attach. */
+#define WIZ_LINES_MAX (VCTRL_COUNT + 1u)
+
+static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
+                   const char *cli_path, const char *key_text,
+                   const char *profile_arg, bool assume_yes,
+                   uint32_t timeout_s)
+{
+    if (profile_arg != NULL && profile_arg[0] != '\0') {
+        for (const char *p = profile_arg; *p != '\0'; p++) {
+            unsigned char c = (unsigned char)*p;
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                      c == '-';
+            if (!ok) {
+                fprintf(stderr, "vpad: invalid profile name '%s': use "
+                                "[A-Za-z0-9._-]+ characters\n", profile_arg);
+                return 2;
+            }
+        }
+    }
+
+    struct cli_candidate cand[16];
+    size_t n = 0u;
+    struct vpad_identity_ref ref;
+    bool have_filter = key_text != NULL && key_text[0] != '\0';
+    if (have_filter && identity_parse(key_text, &ref) != 0) {
+        fprintf(stderr, "vpad: invalid device key '%s': expected "
+                        "scheme:pattern (see 'vpad discover')\n", key_text);
+        return 2;
+    }
+    if (cli_scan_candidates(input_dir, have_filter ? &ref : NULL,
+                            cand, sizeof(cand) / sizeof(cand[0]), &n) != 0) {
+        return 1;
+    }
+    if (n == 0u) {
+        fprintf(stderr, "vpad: %s: connect a controller first "
+                        "(see 'vpad discover')\n",
+                have_filter ? "no connected controller matches the key"
+                            : "no controller is connected");
+        return 1;
+    }
+    if (n > 1u && !have_filter) {
+        fprintf(stderr, "vpad: %zu controllers connected; re-run with the "
+                        "device key of the one to map:\n", n);
+        for (size_t i = 0u; i < n; i++) {
+            fprintf(stderr, "  %s  '%s'\n", cand[i].key, cand[i].name);
+        }
+        return 1;
+    }
+
+    char profile[VPAD_NAME_MAX];
+    if (profile_arg != NULL && profile_arg[0] != '\0') {
+        snprintf(profile, sizeof(profile), "%s", profile_arg);
+    } else {
+        snprintf(profile, sizeof(profile), "custom-%04x%04x",
+                 (unsigned)cand[0].vendor, (unsigned)cand[0].product);
+    }
+
+    int fd = open(cand[0].path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "vpad: cannot open '%s': %s (add the user to the "
+                        "'input' group?)\n", cand[0].path, strerror(errno));
+        return 1;
+    }
+    if (ioctl(fd, EVIOCGRAB, 1) != 0 && errno != ENOTTY) {
+        printf("note: could not take exclusive access of '%s': %s; the "
+               "daemon may also see your presses\n", cand[0].path,
+               strerror(errno));
+    }
+
+    struct vpad_wizard wiz;
+    wizard_init(&wiz, profile, cand[0].key);
+
+    printf("mapping '%s' (%s)\n", cand[0].name, cand[0].path);
+    printf("press the requested control on the controller; type 'n' to "
+           "skip, 'q' to cancel.\n");
+
+    bool stdin_eof = false;
+    while (!wizard_done(&wiz)) {
+        enum vpad_control_id ctrl = wizard_current(&wiz);
+        unsigned int idx = (unsigned int)wiz.index + 1u;
+        printf("[%u/%u] %s: press it now (n=skip, q=cancel)\n", idx,
+                (unsigned int)VCTRL_COUNT, wizard_control_label(ctrl));
+        fflush(stdout);
+
+        bool settled = false;
+        bool cancelled = false;
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += (time_t)timeout_s;
+        while (!settled) {
+            struct pollfd pfd[2];
+            nfds_t npfd = 1u;
+            pfd[0].fd = fd;
+            pfd[0].events = POLLIN;
+            pfd[0].revents = 0;
+            if (!stdin_eof) {
+                pfd[1].fd = 0;
+                pfd[1].events = POLLIN;
+                pfd[1].revents = 0;
+                npfd = 2u;
+            }
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long ms = (deadline.tv_sec - now.tv_sec) * 1000 +
+                      (deadline.tv_nsec - now.tv_nsec) / 1000000;
+            if (ms < 0) {
+                ms = 0;
+            }
+            int pr = poll(pfd, npfd, (int)ms);
+            if (pr < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                fprintf(stderr, "vpad: poll failed: %s\n", strerror(errno));
+                close(fd);
+                return 1;
+            }
+            if (pr == 0) {
+                fprintf(stderr, "vpad: no input within %u s on '%s': "
+                                "cancelling without writing any "
+                                "configuration\n", timeout_s, cand[0].name);
+                close(fd);
+                return 1;
+            }
+            if (npfd == 2u && (pfd[1].revents & POLLIN) != 0) {
+                char line[256];
+                if (fgets(line, sizeof(line), stdin) == NULL) {
+                    stdin_eof = true;
+                } else if (strcmp(line, "q\n") == 0 ||
+                           strcmp(line, "Q\n") == 0 ||
+                           strcmp(line, "cancel\n") == 0) {
+                    settled = true;
+                    cancelled = true;
+                } else {
+                    settled = true; /* n, s or anything else: skip */
+                }
+                continue;
+            }
+            if ((pfd[0].revents & POLLIN) != 0) {
+                struct wiz_press press;
+                if (wizard_wait_press(fd, &press) != 0) {
+                    fprintf(stderr, "vpad: lost '%s' while mapping: "
+                                    "cancelling\n", cand[0].path);
+                    close(fd);
+                    return 1;
+                }
+                const char *sym = mapping_code_name(press.ev_type,
+                                                    press.code);
+                int rrc = wizard_record(&wiz, press.ev_type, press.code);
+                if (rrc == -EEXIST) {
+                    printf("     '%s' is already mapped to another "
+                           "control: press a different one\n",
+                           (sym != NULL) ? sym : "that code");
+                    continue;
+                }
+                if (rrc != 0) {
+                    printf("     '%s' cannot be mapped here: press a "
+                           "different one\n",
+                           (sym != NULL) ? sym : "that code");
+                    continue;
+                }
+                printf("     -> %s\n", (sym != NULL) ? sym : "recorded");
+                settled = true;
+            }
+        }
+        if (cancelled) {
+            fprintf(stderr, "vpad: wizard cancelled: no configuration "
+                            "written\n");
+            close(fd);
+            return 1;
+        }
+        if (wizard_current(&wiz) == ctrl) {
+            wizard_skip(&wiz);
+            printf("     -> skipped\n");
+        }
+    }
+    close(fd);
+
+    char target[VPAD_CONFIG_PATH_MAX];
+    if (cli_config_target(cfg, cli_path, target) != 0) {
+        return 1;
+    }
+    static char text[VPAD_EDIT_CONTENT_MAX + 1u];
+    static char mid[VPAD_EDIT_CONTENT_MAX + 1u];
+    static char edited[VPAD_EDIT_CONTENT_MAX + 1u];
+    size_t len = 0u;
+    if (cli_read_file(target, text, sizeof(text), &len) != 0) {
+        return 1;
+    }
+
+    char line_bufs[WIZ_LINES_MAX][96];
+    const char *lines[WIZ_LINES_MAX];
+    size_t n_lines = wizard_line_count(&wiz);
+    for (size_t i = 0u; i < n_lines; i++) {
+        if (wizard_line(&wiz, i, line_bufs[i], sizeof(line_bufs[i])) < 0) {
+            fprintf(stderr, "vpad: cannot render profile line %zu\n", i);
+            return 1;
+        }
+        lines[i] = line_bufs[i];
+    }
+
+    bool had_profile = false;
+    bool had_device = false;
+    int prc = config_edit_profile(mid, sizeof(mid), text, profile, lines,
+                                  n_lines, false, &had_profile);
+    if (prc < 0) {
+        fprintf(stderr, "vpad: cannot edit '%s': %s\n", target, strerror(-prc));
+        return 1;
+    }
+    int drc = config_edit_device(edited, sizeof(edited), mid, cand[0].key,
+                                 profile, false, &had_device);
+    if (drc < 0) {
+        fprintf(stderr, "vpad: cannot edit '%s': %s\n", target, strerror(-drc));
+        return 1;
+    }
+    if (had_profile || had_device) {
+        char question[4608]; /* worst-case expansion: never truncates */
+        snprintf(question, sizeof(question),
+                 "config '%s' already has the section(s) this wizard would "
+                 "rewrite ([profile:%s] and/or [device \"%s\"]): overwrite "
+                 "them? [y/N] ", target, profile, cand[0].key);
+        if (!assume_yes && !cli_confirm(question)) {
+            fprintf(stderr, "vpad: refusing to overwrite existing sections "
+                            "without confirmation (use --yes)\n");
+            return 1;
+        }
+        prc = config_edit_profile(mid, sizeof(mid), text, profile, lines,
+                                  n_lines, true, &had_profile);
+        drc = config_edit_device(edited, sizeof(edited), mid, cand[0].key,
+                                 profile, true, &had_device);
+        if (prc < 0 || drc < 0) {
+            fprintf(stderr, "vpad: cannot edit '%s': %s\n", target,
+                    strerror(-(prc < 0 ? prc : drc)));
+            return 1;
+        }
+    }
+    if (cli_ensure_parent_dir(target) != 0 ||
+        cli_write_file_atomic(target, edited) != 0) {
+        return 1;
+    }
+    printf("wrote profile '%s' and the attach of '%s' to '%s'\n", profile,
+           cand[0].key, target);
+    printf("run 'vpad list --config %s' to review; the daemon picks it up "
+           "on restart\n", target);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *prog = (argc > 0 && argv[0] != NULL) ? argv[0] : "vpad";
     const char *cli_config = NULL;
     const char *cli_socket = NULL;
-    const char *subcmd = NULL;                /* discover | list */
+    const char *subcmd = NULL;     /* discover|list|doctor|attach|map */
+    const char *subcmd_arg = NULL; /* positional: attach device key */
+    const char *cli_profile = NULL;
+    bool assume_yes = false;
+    uint32_t wiz_timeout_s = WIZ_TIMEOUT_DEFAULT_S;
     bool check_config = false;
     struct daemon_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -1131,6 +1776,28 @@ int main(int argc, char **argv)
                 return 2;
             }
             cli_config = argv[++i];
+        } else if (strcmp(arg, "--profile") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "vpad: %s requires an argument\n", arg);
+                usage(stderr, prog);
+                return 2;
+            }
+            cli_profile = argv[++i];
+        } else if (strcmp(arg, "--yes") == 0) {
+            assume_yes = true;
+        } else if (strcmp(arg, "--timeout") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "vpad: %s requires an argument\n", arg);
+                usage(stderr, prog);
+                return 2;
+            }
+            uint32_t v = 0u;
+            if (util_parse_u32(argv[++i], &v) != 0 || v < 1u || v > 3600u) {
+                fprintf(stderr, "vpad: --timeout expects a whole number "
+                                "of seconds between 1 and 3600\n");
+                return 2;
+            }
+            wiz_timeout_s = v;
         } else if (strcmp(arg, "--check-config") == 0 ||
                    strcmp(arg, "-C") == 0) {
             check_config = true;
@@ -1168,7 +1835,8 @@ int main(int argc, char **argv)
             usage(stderr, prog);
             return 2;
         } else if (strcmp(arg, "discover") == 0 || strcmp(arg, "list") == 0 ||
-                   strcmp(arg, "doctor") == 0) {
+                   strcmp(arg, "doctor") == 0 || strcmp(arg, "attach") == 0 ||
+                   strcmp(arg, "map") == 0) {
             if (subcmd != NULL) {
                 fprintf(stderr, "vpad: more than one subcommand given "
                                 "('%s' and '%s')\n", subcmd, arg);
@@ -1176,6 +1844,10 @@ int main(int argc, char **argv)
                 return 2;
             }
             subcmd = arg;
+        } else if (subcmd != NULL && subcmd_arg == NULL &&
+                   (strcmp(subcmd, "attach") == 0 ||
+                    strcmp(subcmd, "map") == 0)) {
+            subcmd_arg = arg;
         } else {
             fprintf(stderr, "vpad: unknown subcommand '%s'\n", arg);
             usage(stderr, prog);
@@ -1200,17 +1872,28 @@ int main(int argc, char **argv)
         struct vpad_config_error err;
         rc = config_load_file(&cfg, path, explicit_source, &err);
         if (rc != 0) {
-            if (err.message[0] != '\0') {
-                fprintf(stderr, "vpad: config error: %s", err.message);
-                if (err.line != 0u) {
-                    fprintf(stderr, " (at line %u)", err.line);
+            /* attach/map create the user config on first use: a missing
+             * explicit file is the file to write, not an error. */
+            bool creatable = (subcmd != NULL) &&
+                             (strcmp(subcmd, "attach") == 0 ||
+                              strcmp(subcmd, "map") == 0);
+            if (!(creatable && rc == -ENOENT)) {
+                if (err.message[0] != '\0') {
+                    fprintf(stderr, "vpad: config error: %s", err.message);
+                    if (err.line != 0u) {
+                        fprintf(stderr, " (at line %u)", err.line);
+                    }
+                    fputc('\n', stderr);
+                } else {
+                    fprintf(stderr, "vpad: failed to load config '%s': %s\n",
+                            path, strerror(-rc));
                 }
-                fputc('\n', stderr);
-            } else {
-                fprintf(stderr, "vpad: failed to load config '%s': %s\n", path,
-                        strerror(-rc));
+                return 1;
             }
-            return 1;
+            log_info("explicitly requested config '%s' does not exist yet: "
+                     "attach/map will create it", path);
+            cfg.path[0] = '\0';
+            cfg.from_file = false;
         }
     }
 
@@ -1247,6 +1930,14 @@ int main(int argc, char **argv)
         if (strcmp(subcmd, "doctor") == 0) {
             return cmd_doctor(&cfg, input_dir, ctx.uinput_path,
                               sock_for_cmd);
+        }
+        if (strcmp(subcmd, "attach") == 0) {
+            return cmd_attach(&cfg, input_dir, cli_config, subcmd_arg,
+                              cli_profile, assume_yes);
+        }
+        if (strcmp(subcmd, "map") == 0) {
+            return cmd_map(&cfg, input_dir, cli_config, subcmd_arg,
+                           cli_profile, assume_yes, wiz_timeout_s);
         }
         return cmd_list(&cfg, input_dir, sock_for_cmd);
     }

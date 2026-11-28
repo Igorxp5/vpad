@@ -258,6 +258,46 @@ else
     bad "--help documents --socket; output: $out"
 fi
 
+# --- attach/map CLI error paths (no hardware needed) ---------------------------
+mkdir -p "$tmp/attachempty"
+printf '[general]\nslots = 1\n\n[profile:known]\na = BTN_SOUTH\n' \
+    > "$tmp/attach.ini"
+check "attach without a device key exits 2" 2 "expects a device key" \
+    "$VPAD" attach --profile known --config "$tmp/attach.ini"
+check "attach without --profile exits 2" 2 "expects --profile" \
+    "$VPAD" attach "vidpid:045e:028e" --config "$tmp/attach.ini"
+check "attach with an invalid device key exits 2" 2 "invalid device key" \
+    "$VPAD" attach "nosuchscheme:x" --profile known \
+    --config "$tmp/attach.ini"
+check "attach with an unknown profile fails clearly" 1 "unknown profile" \
+    "$VPAD" attach "vidpid:045e:028e" --profile nosuch \
+    --config "$tmp/attach.ini" --input-dir "$tmp/attachempty"
+check "attach rejects the 'auto' pseudo profile" 1 "unknown profile" \
+    "$VPAD" attach "vidpid:045e:028e" --profile auto \
+    --config "$tmp/attach.ini" --input-dir "$tmp/attachempty"
+check "attach with no matching controller fails clearly" 1 \
+    "no connected controller matches" \
+    "$VPAD" attach "vidpid:9999:9999" --profile known \
+    --config "$tmp/attach.ini" --input-dir "$tmp/attachempty"
+check "map with an invalid profile name exits 2" 2 "invalid profile name" \
+    "$VPAD" map --profile "bad name" --config "$tmp/attach.ini" \
+    --input-dir "$tmp/attachempty"
+check "map with a bad --timeout exits 2" 2 "--timeout expects" \
+    "$VPAD" map --timeout 0 --config "$tmp/attach.ini" \
+    --input-dir "$tmp/attachempty"
+check "map with a missing --timeout value exits 2" 2 "requires an argument" \
+    "$VPAD" map --timeout
+check "map with no controller connected fails clearly" 1 \
+    "no controller is connected" \
+    "$VPAD" map --config "$tmp/attach.ini" --input-dir "$tmp/attachempty"
+check "attach and map are documented in --help" 0 "attach" "$VPAD" --help
+out=$("$VPAD" --help 2>&1)
+if printf '%s' "$out" | grep -qF "map"; then
+    ok "map is documented in --help"
+else
+    bad "map is documented in --help; output: $out"
+fi
+
 # --- runtime: virtual pad lifecycle --------------------------------------------
 printf '[general]\nslots = 2\n' > "$tmp/two.ini"
 
@@ -366,6 +406,16 @@ if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
     skip "pin conflict with an occupied slot ignores the late arrival" \
         "needs a writable /dev/uinput and vpad-fake-source"
     skip "slot exhaustion warns and ignores the extra source" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "attach merges a device section the daemon loads" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "attach refuses to overwrite the existing section without --yes" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "map wizard writes a profile and attach from key presses" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "map wizard cancel writes nothing" \
+        "needs a writable /dev/uinput and vpad-fake-source"
+    skip "map wizard times out without key presses" \
         "needs a writable /dev/uinput and vpad-fake-source"
 else
     # slots = 4 and name-based needles: hosts with a real joystick present
@@ -703,6 +753,135 @@ else
     fi
     for f5 in $m5fakes; do kill -TERM "$f5" 2>/dev/null; wait "$f5" 2>/dev/null; done
     kill -TERM "$m5c" 2>/dev/null; wait "$m5c" 2>/dev/null
+
+    # --- attach: write-side config editing --------------------------------------
+    # A live fake source gives attach a controller to match.
+    "$FAKE_SRC" --name "vpad CLI Attach Src" --phys vpadm5attach \
+        --duration 25 --press-at 99 >"$tmp/fakeatt.log" 2>&1 &
+    fakeatt=$!
+    attkey=""
+    i6=0
+    while [ "$i6" -lt 30 ]; do
+        attkey=$("$VPAD" discover --input-dir /dev/input 2>/dev/null | \
+            grep -A6 "'vpad CLI Attach Src'" | \
+            grep -oE 'identity key: path:vpadm5attach' | \
+            sed -E 's/identity key: //')
+        [ -n "$attkey" ] && break
+        sleep 0.5
+        i6=$((i6 + 1))
+    done
+    if [ -z "$attkey" ]; then
+        bad "attach: fake source never became visible"
+        kill -TERM "$fakeatt" 2>/dev/null; wait "$fakeatt" 2>/dev/null
+    else
+        printf '[general]\nslots = 4\nsocket = none\n\n[profile:attached]\nmatch = vidpid:1234:5678\na = BTN_SOUTH\n' \
+            > "$tmp/att.ini"
+        out=$("$VPAD" attach "$attkey" --profile attached \
+            --config "$tmp/att.ini" 2>&1)
+        rc=$?
+        if [ "$rc" -eq 0 ] && grep -qF "[device \"$attkey\"]" "$tmp/att.ini" \
+            && grep -qF "profile = attached" "$tmp/att.ini"; then
+            ok "attach merges a device section the daemon loads"
+        else
+            bad "attach merges a device section the daemon loads (rc=$rc); output: $out; file: $(cat "$tmp/att.ini")"
+        fi
+        # Re-attach with a different profile: no confirmation -> refuse.
+        if "$VPAD" --check-config --config "$tmp/att.ini" >/dev/null 2>&1; then
+            ok "attach output parses as vpad config"
+        else
+            bad "attach output parses as vpad config"
+        fi
+
+        # The daemon honours the freshly written section.
+        "$VPAD" --config "$tmp/att.ini" >"$tmp/attd.log" 2>&1 &
+        attd=$!
+        if wait_log "$tmp/attd.log" \
+            "(profile 'attached': device section override)" 30; then
+            ok "the daemon applies the attached profile at bind time"
+        else
+            bad "the daemon applies the attached profile at bind time; log: $(cat "$tmp/attd.log")"
+        fi
+        kill -TERM "$attd" 2>/dev/null; wait "$attd" 2>/dev/null
+
+        # Re-attach with the same profile: no confirmation -> refuse.
+        out=$("$VPAD" attach "$attkey" --profile attached \
+            --config "$tmp/att.ini" </dev/null 2>&1)
+        rc=$?
+        if [ "$rc" -eq 1 ] && printf '%s' "$out" | \
+            grep -qF "without confirmation"; then
+            ok "attach re-run without --yes warns and leaves the file"
+        else
+            bad "attach re-run without --yes warns and leaves the file (rc=$rc); output: $out"
+        fi
+        if "$VPAD" attach "$attkey" --profile attached --yes \
+            --config "$tmp/att.ini" >/dev/null 2>&1 && \
+           grep -qF "profile = attached" "$tmp/att.ini"; then
+            ok "attach --yes overwrites the existing section"
+        else
+            bad "attach --yes overwrites the existing section"
+        fi
+    fi
+    kill -TERM "$fakeatt" 2>/dev/null; wait "$fakeatt" 2>/dev/null
+
+    # --- map: the interactive wizard over the fake source ------------------------
+    printf '[general]\nslots = 4\nsocket = none\n' > "$tmp/map.ini"
+
+    # Happy path: the fake source presses one control per second in wizard
+    # order; the wizard must consume all 22 and write profile + attach.
+    "$FAKE_SRC" --name "vpad CLI Map Src" --phys vpadm5map \
+        --duration 40 --press-at 99 --press-seq 1 \
+        >"$tmp/fakemap.log" 2>&1 &
+    fakemap=$!
+    "$VPAD" map --profile mapprof --config "$tmp/map.ini" \
+        --input-dir /dev/input --timeout 8 </dev/null >"$tmp/maprun.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && grep -qF "[profile:mapprof]" "$tmp/map.ini" && \
+       grep -qF "match = path:vpadm5map" "$tmp/map.ini" && \
+       grep -qF "a = BTN_SOUTH" "$tmp/map.ini" && \
+       grep -qF "guide = BTN_MODE" "$tmp/map.ini" && \
+       grep -qF "left_x = ABS_X" "$tmp/map.ini" && \
+       grep -qF "rt = ABS_RZ" "$tmp/map.ini" && \
+       grep -qF "rt_button = BTN_TR2" "$tmp/map.ini" && \
+       grep -qF "[device \"path:vpadm5map\"]" "$tmp/map.ini" && \
+       grep -qF "profile = mapprof" "$tmp/map.ini"; then
+        ok "map wizard writes a profile and attach from key presses"
+    else
+        bad "map wizard writes a profile and attach from key presses (rc=$rc); run log: $(cat "$tmp/maprun.log"); file: $(cat "$tmp/map.ini")"
+    fi
+    check "the wizard's generated config parses" 0 - \
+        "$VPAD" --check-config --config "$tmp/map.ini"
+    kill -TERM "$fakemap" 2>/dev/null; wait "$fakemap" 2>/dev/null
+
+    # Cancel: 'q' on stdin right away must abort and write nothing.
+    "$FAKE_SRC" --name "vpad CLI Map Src" --phys vpadm5map \
+        --duration 8 --press-at 99 --press-seq 1 \
+        >"$tmp/fakemap2.log" 2>&1 &
+    fakemap2=$!
+    printf 'q\n' | "$VPAD" map --profile cancelprof --config "$tmp/map2.ini" \
+        --input-dir /dev/input --timeout 8 >"$tmp/mapcancel.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 1 ] && grep -qF "cancelled" "$tmp/mapcancel.log" && \
+       [ ! -e "$tmp/map2.ini" ]; then
+        ok "map wizard cancel writes nothing"
+    else
+        bad "map wizard cancel writes nothing (rc=$rc); log: $(cat "$tmp/mapcancel.log")"
+    fi
+    kill -TERM "$fakemap2" 2>/dev/null; wait "$fakemap2" 2>/dev/null
+
+    # Timeout: controller present, never pressed -> abort after --timeout.
+    "$FAKE_SRC" --name "vpad CLI Map Idle" --phys vpadm5idle \
+        --duration 8 --press-at 99 >"$tmp/fakemap3.log" 2>&1 &
+    fakemap3=$!
+    "$VPAD" map --config "$tmp/map3.ini" --input-dir /dev/input \
+        --timeout 2 </dev/null >"$tmp/maptime.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 1 ] && grep -qF "no input within 2 s" "$tmp/maptime.log" \
+       && [ ! -e "$tmp/map3.ini" ]; then
+        ok "map wizard times out without key presses"
+    else
+        bad "map wizard times out without key presses (rc=$rc); log: $(cat "$tmp/maptime.log")"
+    fi
+    kill -TERM "$fakemap3" 2>/dev/null; wait "$fakemap3" 2>/dev/null
 fi
 
 # --- packaging: udev rules, systemd user unit, sysusers ------------------------

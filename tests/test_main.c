@@ -7,6 +7,7 @@ unsigned t_failed;
 unsigned t_skipped;
 
 void suite_config(void);
+void suite_config_edit(void);
 void suite_util(void);
 void suite_log(void);
 void suite_identity(void);
@@ -18,10 +19,12 @@ void suite_slot(void);
 void suite_source(void);
 void suite_sink(void);
 void suite_ff(void);
+void suite_wizard(void);
 
 int main(void)
 {
     suite_config();
+    suite_config_edit();
     suite_util();
     suite_log();
     suite_identity();
@@ -33,6 +36,7 @@ int main(void)
     suite_source();
     suite_sink();
     suite_ff();
+    suite_wizard();
 
     printf("SUMMARY ran=%u passed=%u skipped=%u failed=%u\n", t_ran, t_passed,
            t_skipped, t_failed);

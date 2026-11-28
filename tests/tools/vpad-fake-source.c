@@ -7,6 +7,11 @@
  * device again. This exercises the daemon's enumeration, grab, forwarding
  * and disconnect paths without real hardware.
  *
+ * With --press-seq the device presses one control per second starting at
+ * the given time, in `vpad map` wizard control order (a=BTN_SOUTH ...
+ * rt_button=BTN_TR2): the seam that lets the CLI suite drive the mapping
+ * wizard end to end.
+ *
  * With --ff the device additionally advertises EV_FF/FF_RUMBLE with
  * ff_effects_max=16 and services the UI_FF_UPLOAD/UI_FF_ERASE control
  * events its own uinput fd receives (answering every request the kernel
@@ -24,7 +29,8 @@
  *
  * Usage:
  *   vpad-fake-source [--uinput-path PATH] [--name NAME] [--phys STR]
- *                    [--duration SECONDS] [--press-at SECONDS] [--ff]
+ *                    [--duration SECONDS] [--press-at SECONDS]
+ *                    [--press-seq SECONDS] [--ff]
  *   vpad-fake-source --send-ff NAME
  *
  * Exit codes: 0 success, 1 runtime failure, 2 usage error.
@@ -51,7 +57,8 @@ static void usage(void)
             "usage: vpad-fake-source [--uinput-path PATH] [--name NAME]\n"
             "                        [--phys STR]\n"
             "                        [--duration SECONDS] "
-            "[--press-at SECONDS] [--ff]\n"
+            "[--press-at SECONDS]\n"
+            "                        [--press-seq SECONDS] [--ff]\n"
             "       vpad-fake-source --send-ff NAME\n");
 }
 
@@ -293,6 +300,7 @@ int main(int argc, char **argv)
     const char *send_ff = NULL;
     double duration = 5.0;
     double press_at = 1.0;
+    double press_seq = -1.0;
     bool ff = false;
 
     for (int i = 1; i < argc; i++) {
@@ -324,6 +332,12 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--press-at") == 0) {
             if (parse_seconds(value, &press_at) != 0) {
                 fprintf(stderr, "vpad-fake-source: invalid --press-at '%s'\n",
+                        value);
+                return 2;
+            }
+        } else if (strcmp(arg, "--press-seq") == 0) {
+            if (parse_seconds(value, &press_seq) != 0) {
+                fprintf(stderr, "vpad-fake-source: invalid --press-seq '%s'\n",
                         value);
                 return 2;
             }
@@ -360,7 +374,13 @@ int main(int argc, char **argv)
     }
 
     static const unsigned int codes[] = {
-        BTN_SOUTH, BTN_EAST, BTN_SELECT, BTN_START, BTN_MODE,
+        BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+        BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
+        BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL, BTN_THUMBR,
+        BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
+    };
+    static const unsigned int abs_codes[] = {
+        ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ,
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
@@ -406,16 +426,19 @@ int main(int argc, char **argv)
         rc = 1;
         goto out;
     }
-    struct uinput_abs_setup abs;
-    memset(&abs, 0, sizeof(abs));
-    abs.code = (__u16)ABS_X;
-    abs.absinfo.minimum = -32768;
-    abs.absinfo.maximum = 32767;
-    if (ioctl(fd, UI_ABS_SETUP, &abs) != 0) {
-        fprintf(stderr, "vpad-fake-source: UI_ABS_SETUP failed: %s\n",
-                strerror(errno));
-        rc = 1;
-        goto out;
+    for (size_t i = 0; i < sizeof(abs_codes) / sizeof(abs_codes[0]); i++) {
+        struct uinput_abs_setup abs;
+        memset(&abs, 0, sizeof(abs));
+        abs.code = (__u16)abs_codes[i];
+        bool trigger = abs_codes[i] == ABS_Z || abs_codes[i] == ABS_RZ;
+        abs.absinfo.minimum = trigger ? 0 : -32768;
+        abs.absinfo.maximum = trigger ? 255 : 32767;
+        if (ioctl(fd, UI_ABS_SETUP, &abs) != 0) {
+            fprintf(stderr, "vpad-fake-source: UI_ABS_SETUP(%u) failed: %s\n",
+                    abs_codes[i], strerror(errno));
+            rc = 1;
+            goto out;
+        }
     }
     if (phys != NULL) {
         /* EVIOCGPHYS reads this back: an explicit phys string gives
@@ -438,19 +461,25 @@ int main(int argc, char **argv)
 
     /* Neutral baseline. */
     {
-        struct input_event batch[7];
+        struct input_event batch[24];
         memset(batch, 0, sizeof(batch));
+        size_t n = 0u;
         for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
-            batch[i].type = EV_KEY;
-            batch[i].code = (__u16)codes[i];
-            batch[i].value = 0;
+            batch[n].type = EV_KEY;
+            batch[n].code = (__u16)codes[i];
+            batch[n].value = 0;
+            n++;
         }
-        batch[5].type = EV_ABS;
-        batch[5].code = (__u16)ABS_X;
-        batch[5].value = 0;
-        batch[6].type = EV_SYN;
-        batch[6].code = SYN_REPORT;
-        if (write_events(fd, batch, sizeof(batch) / sizeof(batch[0])) != 0) {
+        for (size_t i = 0; i < sizeof(abs_codes) / sizeof(abs_codes[0]); i++) {
+            batch[n].type = EV_ABS;
+            batch[n].code = (__u16)abs_codes[i];
+            batch[n].value = 0;
+            n++;
+        }
+        batch[n].type = EV_SYN;
+        batch[n].code = (__u16)SYN_REPORT;
+        n++;
+        if (write_events(fd, batch, n) != 0) {
             rc = 1;
         }
     }
@@ -459,11 +488,53 @@ int main(int argc, char **argv)
         struct ff_stats stats = {0u, 0u, 0u};
         double elapsed = 0.0;
         bool pressed = press_at >= duration;
+
+        /* --press-seq: one press per second in wizard control order, so
+         * `vpad map` can be driven end to end without real hardware. */
+        static const struct {
+            unsigned int type;
+            unsigned int code;
+            int value;
+        } seq[] = {
+            { EV_KEY, BTN_SOUTH, 1 },   { EV_KEY, BTN_EAST, 1 },
+            { EV_KEY, BTN_NORTH, 1 },   { EV_KEY, BTN_WEST, 1 },
+            { EV_KEY, BTN_TL, 1 },      { EV_KEY, BTN_TR, 1 },
+            { EV_KEY, BTN_SELECT, 1 },  { EV_KEY, BTN_START, 1 },
+            { EV_KEY, BTN_MODE, 1 },    { EV_KEY, BTN_THUMBL, 1 },
+            { EV_KEY, BTN_THUMBR, 1 },  { EV_KEY, BTN_DPAD_UP, 1 },
+            { EV_KEY, BTN_DPAD_DOWN, 1 },{ EV_KEY, BTN_DPAD_LEFT, 1 },
+            { EV_KEY, BTN_DPAD_RIGHT, 1 },
+            { EV_ABS, ABS_X, 10000 },   { EV_ABS, ABS_Y, 10000 },
+            { EV_ABS, ABS_RX, 10000 },  { EV_ABS, ABS_RY, 10000 },
+            { EV_ABS, ABS_Z, 200 },     { EV_ABS, ABS_RZ, 200 },
+            { EV_KEY, BTN_TL2, 1 },     { EV_KEY, BTN_TR2, 1 },
+        };
+        size_t seq_i = 0u;
+        double next_seq = press_seq;
+
         while (elapsed < duration) {
             sleep_s(0.1);
             elapsed += 0.1;
             if (ff) {
                 ff_service(fd, &stats);
+            }
+            if (press_seq >= 0.0 && seq_i < sizeof(seq) / sizeof(seq[0]) &&
+                elapsed >= next_seq) {
+                struct input_event ev[3];
+                memset(ev, 0, sizeof(ev));
+                ev[0].type = (__u16)seq[seq_i].type;
+                ev[0].code = (__u16)seq[seq_i].code;
+                ev[0].value = seq[seq_i].value;
+                ev[1].type = EV_SYN;
+                ev[1].code = SYN_REPORT;
+                ev[2] = ev[0];
+                ev[2].value = 0; /* immediate release */
+                if (write_events(fd, ev, 3) != 0) {
+                    rc = 1;
+                    break;
+                }
+                seq_i++;
+                next_seq += 1.0;
             }
             if (!pressed && elapsed >= press_at) {
                 struct input_event press[3] = {

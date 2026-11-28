@@ -166,8 +166,8 @@ PCSX2; SteamOS/Steam Deck user service.
 
 ## M5 — Multi-slot, policies, persistence and profile CLI (post-v1)
 
-Status: **in progress** — the multi-slot and policy items are complete
-(2026-11-27); the persistence kernel sink, the attach/map CLI and
+Status: **in progress** — the multi-slot/policy items and the attach/map
+profile CLI are complete (2026-11-28); the persistence kernel sink and
 `docs/USAGE.md` are not started.
 
 Re-scoped 2026-11-20 (user direction): this milestone contains **only** the
@@ -185,12 +185,12 @@ M5 and moved to the backlog.
   bridge stay in userspace. Shipped as a sink backend behind `sink_ops`
   with uinput as the default; the module is not required for normal
   operation and its tests skip when it is unavailable.
-- Profile management CLI (subcommand names provisional, pinned during
-  implementation):
-  - `vpad attach <device-key> --profile <name>`: attach an existing
+- [x] Profile management CLI (names pinned during implementation as
+  `attach`/`map`, 2026-11-28):
+  - [x] `vpad attach <device-key> --profile <name>`: attach an existing
     profile to a controller by writing/merging a `[device "..."]` section
     in the user config (`§4.1` resolution; never writes `/etc`).
-  - `vpad map`: create a new profile interactively from a connected
+  - [x] `vpad map`: create a new profile interactively from a connected
     controller and attach it: the CLI walks the virtual controls one by
     one, **shows which control to map and asks the user to press a button
     on the physical controller**, records the pressed evdev code (with
@@ -644,3 +644,39 @@ Tests:
   ARCHITECTURE §3.4 (policy_ops + policy_ctx contract), §4.2/§4.5
   (schema wording), §6.1/§6.2 (pinned M5 semantics); PLAN M5 checklist;
   packaging/vpad.ini.example comments.
+- 2026-11-28 — **M5 phase 2 complete: attach/map profile CLI (profile
+  CLI, next of the M5 items).** Delivered: `vpad attach <device-key>
+  --profile <name>` — validates the key (§4.4 grammar) and that the
+  profile is a declared `[profile:...]` (not `auto`/built-ins), requires
+  a connected candidate to match (daemon classification), merges
+  `[device "<key>"] profile = <name>` into the user config; existing
+  sections keep their other keys (`slot =`) and are only overwritten
+  after confirmation (stdin prompt or `--yes`). `vpad map
+  [device-key] [--profile <name>]` — target = given key or the single
+  connected candidate (0/many fail with clear listing), profile name
+  defaults to `custom-<vid><pid>`, wizard walks all 23 controls:
+  prompt, press via `EVIOCGRAB`-ed node or stdin command (`n`=skip,
+  `q`=cancel), per-control `--timeout` (default 10 s), duplicate-code
+  collision re-prompts; writes `[profile:...]` (match line + canonical
+  symbolic names) and the attach through the same editor and overwrite
+  rules; cancel/timeout write nothing. New modules: `src/config/edit.c`
+  (pure INI section upsert, reports existing sections, preserves
+  comments/unrelated content) and `src/cli/wizard.c` (state machine +
+  fd press seam, unit-testable over a pipe). `--config` files that do
+  not exist yet are accepted for attach/map only (the file to create);
+  `/etc` targets are always refused. `vpad-fake-source` gained
+  `--press-seq START` (one press per second in wizard control order;
+  advertises the full button/axis set) — the seam that drives the
+  wizard end to end. New tests: test_edit.c (12 cases incl. small-dest
+  -ERANGE, invalid names, no-overwrite), test_wizard.c (7 cases incl.
+  mid-walk rendering, -EEXIST, pipe seam EOF -EIO); CLI suite: 12
+  hardware-free error paths (missing key/profile, invalid key/profile
+  name, unknown profile, 'auto', no matching/no connected controller,
+  bad --timeout) + 5 gated integration tests (attach merge → daemon
+  applies override → refusal without confirmation → --yes overwrite;
+  wizard happy path asserting a=BTN_SOUTH..rt_button=BTN_TR2 and
+  config validity; cancel writes nothing; timeout writes nothing).
+  Verification: `make test WERROR=1` → TOTAL ran=268 passed=267
+  skipped=1 failed=0. Docs updated: ARCHITECTURE §3.3 (config_edit,
+  wizard modules), §8 (attach/map/editor contracts), §12.1/§12.2; PLAN
+  M5 checklist.
