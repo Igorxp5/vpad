@@ -764,3 +764,27 @@ Tests:
   the `.ko` lands at `build/kernel/vpad_ctl.ko` and `make clean` is a
   plain `rm -rf $(BUILD)` (no kbuild clean shell-out). Docs, packaging
   (dist tarball members) and `.gitignore` updated to match.
+- 2026-11-28 — **M5 follow-up: map-wizard rollback shortcut.** The
+  interactive `vpad map` wizard now accepts `b`/`back` at any prompt to
+  roll back to the previous control and re-prompt it for the right
+  button: `wizard_back()` rewinds one step, clears that control's skip
+  flag and recorded press, and reports `-EINVAL` (leaving state intact)
+  at the first control. The CLI prints a distinct hint in both cases and
+  never falls through to the skip branch on a failed rollback. Both
+  prompt hints mention the new key. A latent CLI bug surfaced while
+  scripting the new gated case: `fgets` read ahead into stdio's buffer,
+  so `poll()` never reported the already-buffered piped commands and a
+  scripted session stalled until the timeout; `cmd_map` now sets stdin
+  unbuffered (`_IONBF`) so exactly one command line is consumed per
+  prompt. Tests: five new `test_wizard.c` cases (re-record after
+  rollback, skipped-flag restore, multi-step and first-control
+  `-EINVAL`, double rollback re-recording both undone controls, and
+  double rollback clearing two skips), plus a hardware-gated CLI case
+  asserting the first control is re-prompted rather than skipped and
+  that two `b` commands in a row are both handled. The four gated map-wizard CLI
+  cases now pass an explicit `path:<phys>` device key instead of relying
+  on a single connected candidate, so they stay deterministic on hosts
+  with a real controller attached. Docs: ARCHITECTURE §12.1/§12.2,
+  USAGE §5. Verification: `make test WERROR=1` → TOTAL ran=295
+  passed=289 skipped=6 failed=0 (skips are the kernel-sink module-gated
+  runtime tests).

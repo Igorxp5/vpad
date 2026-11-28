@@ -114,6 +114,17 @@ int wizard_skip(struct vpad_wizard *w)
     return 0;
 }
 
+int wizard_back(struct vpad_wizard *w)
+{
+    if (w->index == 0u) {
+        return -EINVAL;
+    }
+    w->index--;
+    w->skipped[w->index] = false;
+    memset(&w->press[w->index], 0, sizeof(w->press[w->index]));
+    return 0;
+}
+
 int wizard_record(struct vpad_wizard *w, uint8_t ev_type, uint16_t code)
 {
     if (w->index >= WIZ_CONTROL_COUNT) {

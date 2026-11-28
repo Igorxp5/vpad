@@ -45,6 +45,11 @@ enum vpad_control_id wizard_current(const struct vpad_wizard *w);
  * -ENOBUFS when done. */
 int wizard_skip(struct vpad_wizard *w);
 
+/* Roll back to the previous control so it can be recorded again. Its
+ * recorded press and skip flag are discarded. Returns 0, or -EINVAL when
+ * already at the first control (nothing changes). */
+int wizard_back(struct vpad_wizard *w);
+
 /* Record a press for the current control. The code must have a symbolic
  * evdev name and must not already be mapped to another control. Returns
  * 0, -EEXIST on a duplicate-code collision, -EINVAL for an unnamed code

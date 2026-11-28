@@ -211,7 +211,9 @@ The wizard walks the virtual controls one by one — it shows which
 control to map (A, B, left stick X, ...) and waits (10 s per control,
 `--timeout` to change) for you to press the corresponding button on the
 physical controller. It records the pressed evdev code, rejects
-duplicate codes, lets you skip a control, then writes the
+duplicate codes, lets you skip a control, and lets you roll back: type
+`b` (or `back`) to return to the previous control and record it again
+when you pressed the wrong button. It then writes the
 `[profile:myds4]` section and the `[device ...]` attach, and tells you
 to restart the daemon (or reload the config by restarting the service):
 

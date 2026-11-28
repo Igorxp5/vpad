@@ -1194,11 +1194,14 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   `custom-<vid><pid>`. The wizard then walks all 23 virtual controls in
   config-key order: for each it prompts, waits up to `--timeout` seconds
   (default 10) for a press on the device (`EV_KEY` value 1 or `EV_ABS`
-  value != 0, taken after `EVIOCGRAB` on the node) or a stdin command
-  (`n`/anything = skip, `q` = cancel), rejects duplicate codes
-  (re-prompts), and records the canonical symbolic evdev name. On
-  completion it writes `[profile:<name>]` (a `match = <canonical key>`
-  line plus one `key = CODE` line per recorded control) and the
+  value != 0, taken after `EVIOCGRAB` on the node) or a stdin command:
+  `n`/anything = skip, `q` = cancel, `b`/`back` = roll back to the
+  previous control — it is re-prompted with its recorded or skipped state
+  discarded; at the first control the re-prompt happens without changing
+  anything. Duplicate codes are rejected (re-prompt) and the canonical
+  symbolic evdev name is recorded. On completion it writes
+  `[profile:<name>]` (a `match = <canonical key>` line plus one
+  `key = CODE` line per recorded control) and the
   `[device "<canonical key>"]` attach through the same editor and the
   same target/overwrite rules as `attach`. Cancel or timeout write
   nothing. Exit `0`/`1`/`2` as for `attach`. The wizard state machine is
@@ -1437,9 +1440,12 @@ No hardware required:
   `-ERANGE`;
 - map wizard (§8): control order, skip walk, record+render (mid-walk
   unvisited controls are not rendered), duplicate-code `-EEXIST`
-  rejection, skipped controls hold no code, unnamed codes rejected,
-  and `wizard_wait_press` over a pipe (ignores releases/SYN/neutral,
-  reports EOF as `-EIO`, never hangs).
+  rejection, skipped controls hold no code, rollback re-prompts the
+  previous control and discards its old press, rollback clears a skipped
+  flag, rollback at the first control leaves it current, two rollbacks in
+  a row undo two recorded controls and clear two skips (both re-record
+  cleanly), unnamed codes rejected, and `wizard_wait_press` over a pipe
+  (ignores releases/SYN/neutral, reports EOF as `-EIO`, never hangs).
 
 ### 12.2 Integration tests
 

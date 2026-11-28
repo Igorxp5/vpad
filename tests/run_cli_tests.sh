@@ -889,7 +889,7 @@ else
         --duration 40 --press-at 99 --press-seq 1 \
         >"$tmp/fakemap.log" 2>&1 &
     fakemap=$!
-    "$VPAD" map --profile mapprof --config "$tmp/map.ini" \
+    "$VPAD" map path:vpadm5map --profile mapprof --config "$tmp/map.ini" \
         --input-dir /dev/input --timeout 8 </dev/null >"$tmp/maprun.log" 2>&1
     rc=$?
     if [ "$rc" -eq 0 ] && grep -qF "[profile:mapprof]" "$tmp/map.ini" && \
@@ -914,7 +914,8 @@ else
         --duration 8 --press-at 99 --press-seq 1 \
         >"$tmp/fakemap2.log" 2>&1 &
     fakemap2=$!
-    printf 'q\n' | "$VPAD" map --profile cancelprof --config "$tmp/map2.ini" \
+    printf 'q\n' | "$VPAD" map path:vpadm5map --profile cancelprof \
+        --config "$tmp/map2.ini" \
         --input-dir /dev/input --timeout 8 >"$tmp/mapcancel.log" 2>&1
     rc=$?
     if [ "$rc" -eq 1 ] && grep -qF "cancelled" "$tmp/mapcancel.log" && \
@@ -925,11 +926,41 @@ else
     fi
     kill -TERM "$fakemap2" 2>/dev/null; wait "$fakemap2" 2>/dev/null
 
+    # Rollback: 'b' at the first control must not skip it, and repeated
+    # 'b' commands must both be handled. Finish the idle walk with 'n'
+    # lines; the written profile then has only the match line.
+    "$FAKE_SRC" --name "vpad CLI Map Back" --phys vpadm5back \
+        --duration 8 --press-at 99 >"$tmp/fakemap4.log" 2>&1 &
+    fakemap4=$!
+    {
+        printf 'b\n'
+        printf 'b\n'
+        i=0
+        while [ "$i" -lt 23 ]; do
+            printf 'n\n'
+            i=$((i + 1))
+        done
+    } | "$VPAD" map path:vpadm5back --profile backprof \
+        --config "$tmp/map4.ini" \
+        --input-dir /dev/input --timeout 8 >"$tmp/mapback.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && \
+       [ "$(grep -cF 'already at the first control' "$tmp/mapback.log")" -ge 2 ] && \
+       [ "$(grep -cF '[1/23]' "$tmp/mapback.log")" -ge 3 ] && \
+       grep -qF "[profile:backprof]" "$tmp/map4.ini" && \
+       ! grep -qF "a = " "$tmp/map4.ini"; then
+        ok "map wizard back at the first control does not skip it"
+    else
+        bad "map wizard back at the first control does not skip it (rc=$rc); log: $(cat "$tmp/mapback.log"); file: $(cat "$tmp/map4.ini" 2>/dev/null)"
+    fi
+    kill -TERM "$fakemap4" 2>/dev/null; wait "$fakemap4" 2>/dev/null
+
     # Timeout: controller present, never pressed -> abort after --timeout.
     "$FAKE_SRC" --name "vpad CLI Map Idle" --phys vpadm5idle \
         --duration 8 --press-at 99 >"$tmp/fakemap3.log" 2>&1 &
     fakemap3=$!
-    "$VPAD" map --config "$tmp/map3.ini" --input-dir /dev/input \
+    "$VPAD" map path:vpadm5idle --config "$tmp/map3.ini" \
+        --input-dir /dev/input \
         --timeout 2 </dev/null >"$tmp/maptime.log" 2>&1
     rc=$?
     if [ "$rc" -eq 1 ] && grep -qF "no input within 2 s" "$tmp/maptime.log" \

@@ -1656,18 +1656,19 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
 
     printf("mapping '%s' (%s)\n", cand[0].name, cand[0].path);
     printf("press the requested control on the controller; type 'n' to "
-           "skip, 'q' to cancel.\n");
+           "skip, 'b' to go back, 'q' to cancel.\n");
 
     bool stdin_eof = false;
     while (!wizard_done(&wiz)) {
         enum vpad_control_id ctrl = wizard_current(&wiz);
         unsigned int idx = (unsigned int)wiz.index + 1u;
-        printf("[%u/%u] %s: press it now (n=skip, q=cancel)\n", idx,
+        printf("[%u/%u] %s: press it now (n=skip, b=back, q=cancel)\n", idx,
                 (unsigned int)VCTRL_COUNT, wizard_control_label(ctrl));
         fflush(stdout);
 
         bool settled = false;
         bool cancelled = false;
+        bool rolled_back = false;
         struct timespec deadline;
         clock_gettime(CLOCK_MONOTONIC, &deadline);
         deadline.tv_sec += (time_t)timeout_s;
@@ -1715,6 +1716,18 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                            strcmp(line, "cancel\n") == 0) {
                     settled = true;
                     cancelled = true;
+                } else if (strcmp(line, "b\n") == 0 ||
+                           strcmp(line, "B\n") == 0 ||
+                           strcmp(line, "back\n") == 0) {
+                    settled = true;
+                    rolled_back = true;
+                    if (wizard_back(&wiz) == 0) {
+                        printf("     -> back to %s: press it again\n",
+                               wizard_control_label(wizard_current(&wiz)));
+                    } else {
+                        printf("     already at the first control: "
+                               "press it now\n");
+                    }
                 } else {
                     settled = true; /* n, s or anything else: skip */
                 }
@@ -1752,6 +1765,11 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                             "written\n");
             close(fd);
             return 1;
+        }
+        if (rolled_back) {
+            /* The re-prompt shows the restored control on the next
+             * iteration; nothing is skipped. */
+            continue;
         }
         if (wizard_current(&wiz) == ctrl) {
             wizard_skip(&wiz);

@@ -96,6 +96,112 @@ static int wiz_skipped_control_holds_no_code(void)
     return 0;
 }
 
+static int wiz_back_re_prompts_and_replaces(void)
+{
+    struct vpad_wizard w;
+    wizard_init(&w, "gp", "path:usb1");
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_SOUTH), 0); /* a */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_EAST), 0);  /* b (wrong) */
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_X);
+    /* step back: b is current again and its old code is discarded */
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_B);
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_NORTH), 0);
+    EXPECT_EQ_INT(wizard_line_count(&w), 3);
+    EXPECT(wizard_line(&w, 1, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "a = BTN_SOUTH"), 0);
+    EXPECT(wizard_line(&w, 2, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "b = BTN_NORTH"), 0);
+    return 0;
+}
+
+static int wiz_back_restores_skipped_control(void)
+{
+    struct vpad_wizard w;
+    wizard_init(&w, "gp", "path:usb1");
+    EXPECT_EQ_INT(wizard_skip(&w), 0);              /* a skipped */
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_B);
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_A);
+    /* the skip flag was cleared: a can be recorded now and renders */
+    EXPECT_EQ_INT(wizard_line_count(&w), 1);
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_SOUTH), 0);
+    EXPECT_EQ_INT(wizard_line_count(&w), 2);
+    EXPECT(wizard_line(&w, 1, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "a = BTN_SOUTH"), 0);
+    return 0;
+}
+
+static int wiz_back_at_first_control_rejected(void)
+{
+    struct vpad_wizard w;
+    wizard_init(&w, "gp", "path:usb1");
+    EXPECT_EQ_INT(wizard_back(&w), -EINVAL);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_A);
+    EXPECT(!wizard_done(&w));
+    /* multiple steps walk back until the first control stops the walk */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_SOUTH), 0); /* a */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_EAST), 0);  /* b */
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_A);
+    EXPECT_EQ_INT(wizard_back(&w), -EINVAL);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_A);
+    return 0;
+}
+
+static int wiz_double_back_re_records(void)
+{
+    struct vpad_wizard w;
+    wizard_init(&w, "gp", "path:usb1");
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_SOUTH), 0); /* a */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_EAST), 0);  /* b: wrong */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_NORTH), 0); /* x: wrong */
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_Y);
+
+    /* two steps back undo both wrong presses at once */
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_B);
+    EXPECT_EQ_INT(wizard_line_count(&w), 2); /* match line + a only */
+
+    /* re-record both controls, then continue forward */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_WEST), 0);  /* b */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_C), 0);     /* x */
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_Y);
+    EXPECT_EQ_INT(wizard_line_count(&w), 4);
+    EXPECT(wizard_line(&w, 1, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "a = BTN_SOUTH"), 0);
+    EXPECT(wizard_line(&w, 2, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "b = BTN_WEST"), 0);
+    EXPECT(wizard_line(&w, 3, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "x = BTN_C"), 0);
+    return 0;
+}
+
+static int wiz_double_back_clears_two_skips(void)
+{
+    struct vpad_wizard w;
+    wizard_init(&w, "gp", "path:usb1");
+    EXPECT_EQ_INT(wizard_skip(&w), 0);              /* a skipped */
+    EXPECT_EQ_INT(wizard_skip(&w), 0);              /* b skipped */
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_X);
+    /* both skips are cleared by the two rollbacks: neither renders and
+     * both can be recorded afterwards */
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_back(&w), 0);
+    EXPECT_EQ_INT(wizard_current(&w), VCTRL_A);
+    EXPECT_EQ_INT(wizard_line_count(&w), 1);
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_SOUTH), 0); /* a */
+    EXPECT_EQ_INT(wizard_record(&w, EV_KEY, BTN_EAST), 0);  /* b */
+    EXPECT_EQ_INT(wizard_line_count(&w), 3);
+    EXPECT(wizard_line(&w, 1, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "a = BTN_SOUTH"), 0);
+    EXPECT(wizard_line(&w, 2, line, sizeof(line)) > 0);
+    EXPECT_EQ_INT(strcmp(line, "b = BTN_EAST"), 0);
+    return 0;
+}
+
 static int wiz_rejects_unnamed_code(void)
 {
     struct vpad_wizard w;
@@ -150,6 +256,11 @@ void suite_wizard(void)
     RUN(wiz_record_and_render);
     RUN(wiz_duplicate_code_rejected);
     RUN(wiz_skipped_control_holds_no_code);
+    RUN(wiz_back_re_prompts_and_replaces);
+    RUN(wiz_back_restores_skipped_control);
+    RUN(wiz_back_at_first_control_rejected);
+    RUN(wiz_double_back_re_records);
+    RUN(wiz_double_back_clears_two_skips);
     RUN(wiz_rejects_unnamed_code);
     RUN(wiz_wait_press_pipe);
 }
