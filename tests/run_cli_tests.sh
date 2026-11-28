@@ -1500,6 +1500,70 @@ if [ -n "$REPO_DIR" ]; then
         skip "build-rpm.sh produces the kernel module RPMs" "rpmbuild unavailable"
         skip "akmod-vpad carries the akmods source RPM" "rpmbuild unavailable"
     fi
+
+    # --- Arch packages (makepkg) -------------------------------------------
+    # List the members of a .pkg.tar.zst (bsdtar handles zstd; GNU tar
+    # needs --zstd, and plain tar is the last resort).
+    arch_list() {
+        if command -v bsdtar >/dev/null 2>&1; then
+            bsdtar -tf "$1" 2>/dev/null
+        elif tar --zstd -tf "$1" >/dev/null 2>&1; then
+            tar --zstd -tf "$1" 2>/dev/null
+        else
+            tar -tf "$1" 2>/dev/null
+        fi
+    }
+
+    check "build-arch.sh rejects an invalid version" 2 "invalid version" \
+        sh "$REPO_DIR/packaging/build-arch.sh" "not a version"
+    if [ -r "$REPO_DIR/packaging/arch/vpad/PKGBUILD.in" ] && \
+       [ -r "$REPO_DIR/packaging/arch/vpad-dkms/PKGBUILD.in" ]; then
+        if grep -q '^pkgname=vpad$' "$REPO_DIR/packaging/arch/vpad/PKGBUILD.in" && \
+           grep -q '^pkgver=@VPAD_VERSION@$' "$REPO_DIR/packaging/arch/vpad/PKGBUILD.in" && \
+           grep -q 'PREFIX=/usr' "$REPO_DIR/packaging/arch/vpad/PKGBUILD.in" && \
+           grep -q '^pkgname=vpad-dkms$' "$REPO_DIR/packaging/arch/vpad-dkms/PKGBUILD.in" && \
+           grep -q "^depends=('dkms')$" "$REPO_DIR/packaging/arch/vpad-dkms/PKGBUILD.in"; then
+            ok "Arch PKGBUILD templates define the daemon and dkms packages"
+        else
+            bad "Arch PKGBUILD templates define the daemon and dkms packages"
+        fi
+    else
+        skip "Arch PKGBUILD templates define the daemon and dkms packages" \
+            "packaging/arch templates not found"
+    fi
+    # makepkg refuses to run as root, so the build test only runs as a
+    # normal user with makepkg present (e.g. the Arch release job).
+    if command -v makepkg >/dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
+        archlog="$tmp/build-arch.log"
+        VPAD_OUT_DIR="$pkgout" VPAD_ARCH_NODEPS=1 \
+            sh "$REPO_DIR/packaging/build-arch.sh" 0.0.1-test \
+            >"$archlog" 2>&1 || true
+        vpkg=$(ls "$pkgout"/vpad-0.0.1-test-*.pkg.tar.zst 2>/dev/null | \
+            head -n 1)
+        dkpkg=$(ls "$pkgout"/vpad-dkms-0.0.1-test-*.pkg.tar.zst 2>/dev/null | \
+            head -n 1)
+        if [ -n "$vpkg" ] && [ -f "$vpkg" ] && [ -n "$dkpkg" ] && [ -f "$dkpkg" ]; then
+            ok "build-arch.sh produces the Arch packages"
+            vlist=$(arch_list "$vpkg")
+            dlist=$(arch_list "$dkpkg")
+            if printf '%s' "$vlist" | grep -q '^usr/bin/vpad$' && \
+               printf '%s' "$vlist" | grep -q '^etc/vpad/vpad.ini.example$' && \
+               printf '%s' "$vlist" | grep -q '^usr/lib/systemd/user/vpad.service$' && \
+               printf '%s' "$dlist" | grep -q '^usr/src/vpad-0.0.1-test/vpad_ctl.c$' && \
+               printf '%s' "$dlist" | grep -q '^usr/src/vpad-0.0.1-test/dkms.conf$'; then
+                ok "Arch packages carry the /usr layout and the DKMS sources"
+            else
+                bad "Arch packages carry the /usr layout and the DKMS sources"
+            fi
+        else
+            bad "build-arch.sh produces the Arch packages"
+            tail -n 30 "$archlog" | sed 's/^/    build-arch: /'
+        fi
+    else
+        skip "build-arch.sh produces the Arch packages" "makepkg unavailable or running as root"
+        skip "Arch packages carry the /usr layout and the DKMS sources" \
+            "makepkg unavailable or running as root"
+    fi
 else
     skip "build-dist.sh rejects an invalid version" "repo dir unavailable"
     skip "build-dist.sh produces a versioned source tarball" \
@@ -1523,6 +1587,12 @@ else
         "repo dir unavailable"
     skip "build-rpm.sh produces the kernel module RPMs" "repo dir unavailable"
     skip "akmod-vpad carries the akmods source RPM" "repo dir unavailable"
+    skip "build-arch.sh rejects an invalid version" "repo dir unavailable"
+    skip "Arch PKGBUILD templates define the daemon and dkms packages" \
+        "repo dir unavailable"
+    skip "build-arch.sh produces the Arch packages" "repo dir unavailable"
+    skip "Arch packages carry the /usr layout and the DKMS sources" \
+        "repo dir unavailable"
 fi
 
 echo "SUMMARY ran=$ran passed=$passed skipped=$skipped failed=$failed"

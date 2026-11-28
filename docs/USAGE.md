@@ -18,16 +18,18 @@ in the same slot, no matter which physical pad is connected.
 
 ### 2.1 From a release package
 
-Prebuilt `.deb` and `.rpm` packages are published on the GitHub Releases
-page:
+Prebuilt `.deb`, `.rpm` and Arch (`.pkg.tar.zst`) packages are published
+on the GitHub Releases page:
 
 ```sh
 sudo apt install ./vpad_<version>_amd64.deb     # Debian, Ubuntu, SteamOS
 sudo dnf install ./vpad-<version>.x86_64.rpm    # Fedora
+sudo pacman -U ./vpad-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
 
 The package scripts create the `vpad` system group (sysusers) and
-install and reload the udev rules.
+install and reload the udev rules (on Arch the systemd/udev package
+hooks apply them).
 
 ### 2.2 From source
 
@@ -279,9 +281,10 @@ Enabling it:
 
 ```sh
 # From a distro package: installs DKMS sources and builds the module for
-# the running kernel (Debian/Ubuntu) or installs the akmods package that
-# rebuilds for every kernel (Fedora/RHEL).
+# the running kernel (Debian/Ubuntu/Arch) or installs the akmods package
+# that rebuilds for every kernel (Fedora/RHEL).
 sudo apt install ./vpad-dkms_<version>_all.deb     # or: dnf install ./akmod-vpad-*.rpm
+sudo pacman -U ./vpad-dkms-<version>-1-any.pkg.tar.zst   # Arch Linux
 sudo modprobe vpad_ctl
 # with any install the udev rule 99-vpad-ctl.rules already grants the
 # vpad group access to /dev/vpad-ctl

@@ -1,0 +1,19 @@
+# vpad-dkms pacman install scriptlet. The release version below is
+# substituted by packaging/build-arch.sh. Register the module with DKMS and
+# build it for the running kernel when its headers are present; when they
+# are not, the DKMS kernel-install hook rebuilds it later.
+
+post_install() {
+    dkms add -m vpad -v @VPAD_DIST_VERSION@ || true
+    dkms install -m vpad -v @VPAD_DIST_VERSION@ || true
+    echo "vpad-dkms: load the module with 'sudo modprobe vpad_ctl'"
+    echo "vpad-dkms: enable it with 'sink = kernel' in the vpad configuration."
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    dkms remove -m vpad -v @VPAD_DIST_VERSION@ --all || true
+}

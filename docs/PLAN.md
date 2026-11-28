@@ -825,3 +825,28 @@ Tests:
   for the run, as that suite requires). Docs: ARCHITECTURE
   §2.4/§10.1/§10.3 + new §10.4, README install/packaging/optional-deps,
   USAGE §9, the example config, and the release workflow.
+- 2026-11-28 — **Arch Linux packaging support** (user-directed
+  follow-up; no new milestone). New `packaging/arch/vpad/PKGBUILD.in`
+  (daemon: `depends: systemd`, `optdepends: vpad-dkms`, builds from the
+  release tarball and runs `make install DESTDIR … PREFIX=/usr
+  UDEV_RULES_DIR=/usr/lib/udev/rules.d SYSUSERS_DIR=/usr/lib/sysusers.d`,
+  then merges `/usr/etc`→`/etc`, rewrites the unit `ExecStart` to
+  `/usr/bin/vpad` and installs the MIT license under
+  `/usr/share/licenses/vpad`) and `packaging/arch/vpad-dkms/`
+  (`PKGBUILD.in` + `vpad-dkms.install.in`: `depends: dkms`, ships the
+  `stage-kmod.sh` source tree under `/usr/src/vpad-<version>/`, pacman
+  scriptlet runs `dkms add`/`install` and `dkms remove --all`). New
+  `packaging/build-arch.sh VERSION` (same `0`/`2`/`3` exit contract as
+  the other builders) builds the tarball, stages the PKGBUILDs with the
+  version/checksum substituted, runs `makepkg`, collects
+  `*.pkg.tar.zst` into `build/dist/`, refuses to run as root, and strips
+  `-` from `pkgver` (repacking the tarball under the sanitized name so
+  makepkg's extraction dir matches; `VPAD_ARCH_NODEPS=1` adds
+  `makepkg --nodeps`). `make package` builds it; the release workflow
+  gains a `package-arch` job (`archlinux` container, non-root builder)
+  and attaches the `.pkg.tar.zst` files to the GitHub Release. New CLI
+  tests: `build-arch.sh` invalid-version rejection (always),
+  always-run PKGBUILD-template content checks, and a makepkg-gated build
+  with `/usr` layout + DKMS-source assertions (skips without `makepkg`
+  or as root). Docs: ARCHITECTURE file tree + §10.3/§10.4, README
+  install/packaging, USAGE §2.1/§9. Verification: `make test WERROR=1`.

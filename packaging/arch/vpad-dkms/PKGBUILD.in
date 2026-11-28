@@ -1,0 +1,37 @@
+# vpad-dkms PKGBUILD template (Arch Linux).
+#
+# Normally driven by packaging/build-arch.sh, which substitutes the
+# placeholders below into a staged copy: the Arch-safe package version
+# (pkgver may not contain '-'), the original release string (which may) and
+# the sha256 of the release tarball. Building this file directly without
+# substitution fails loudly.
+#
+# Ships the optional vpad_ctl kernel sink module as DKMS sources under
+# /usr/src/vpad-<version>, exactly like the Debian vpad-dkms package
+# (docs/ARCHITECTURE.md §10.4). DKMS builds the module for the running
+# kernel; the vpad daemon does not require it (uinput is the default sink).
+#
+# For an AUR upload, replace the local source with the release URL (see the
+# vpad PKGBUILD) and refresh the checksum with `updpkgsums`.
+
+pkgname=vpad-dkms
+pkgver=@VPAD_VERSION@
+pkgrel=1
+pkgdesc="Virtual Xbox 360 gamepad daemon - persistence kernel sink module (DKMS)"
+arch=('any')
+url="https://github.com/igorxp5/vpad"
+license=('GPL2')
+depends=('dkms')
+install="$pkgname.install"
+source=("vpad-$pkgver.tar.gz")
+sha256sums=('@VPAD_SHA256@')
+
+package() {
+    cd "$srcdir/vpad-$pkgver"
+    # stage-kmod.sh writes the module sources, the kbuild Makefile (with the
+    # release version baked in) and dkms.conf. It validates the version, so
+    # it gets the original release string.
+    sh packaging/stage-kmod.sh "@VPAD_DIST_VERSION@" \
+        "$pkgdir/usr/src/vpad-@VPAD_DIST_VERSION@"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

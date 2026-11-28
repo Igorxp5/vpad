@@ -1,0 +1,55 @@
+# vpad PKGBUILD template (Arch Linux).
+#
+# Normally driven by packaging/build-arch.sh, which substitutes the
+# placeholders below into a staged copy: the Arch-safe package version
+# (pkgver may not contain '-'), the original release string (which may) and
+# the sha256 of the release tarball. Building this file directly without
+# substitution fails loudly.
+#
+# The daemon package mirrors `make install PREFIX=/usr`: binary, example
+# config under /etc/vpad, udev rules, systemd user unit and sysusers group
+# definition. Arch's systemd package runs systemd-sysusers for files under
+# /usr/lib/sysusers.d and udevd picks up /usr/lib/udev/rules.d on its own,
+# so no .install helper is needed for the group or the rules.
+#
+# For an AUR upload, replace the local source with the release URL, e.g.
+#   source=("vpad-$pkgver.tar.gz::https://github.com/igorxp5/vpad/releases/download/v@VPAD_DIST_VERSION@/vpad-@VPAD_DIST_VERSION@.tar.gz")
+# and refresh the checksum with `updpkgsums`.
+
+pkgname=vpad
+pkgver=@VPAD_VERSION@
+pkgrel=1
+pkgdesc="Virtual Xbox 360 gamepad daemon (uinput)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/igorxp5/vpad"
+license=('MIT')
+depends=('systemd')
+optdepends=('vpad-dkms: optional persistent kernel sink module (sink = kernel)')
+source=("vpad-$pkgver.tar.gz")
+sha256sums=('@VPAD_SHA256@')
+
+build() {
+    cd "$srcdir/vpad-$pkgver"
+    make VERSION="@VPAD_DIST_VERSION@"
+}
+
+package() {
+    cd "$srcdir/vpad-$pkgver"
+    make install DESTDIR="$pkgdir" PREFIX=/usr \
+        UDEV_RULES_DIR=/usr/lib/udev/rules.d \
+        SYSUSERS_DIR=/usr/lib/sysusers.d
+
+    # /usr/etc is not FHS-clean: the example config belongs in /etc.
+    # (cp into an existing /etc would nest it, so merge instead.)
+    if [ -d "$pkgdir/usr/etc" ]; then
+        mkdir -p "$pkgdir/etc"
+        cp -a "$pkgdir/usr/etc/." "$pkgdir/etc/"
+        rm -rf "$pkgdir/usr/etc"
+    fi
+
+    # The shipped unit carries the `make install` default PREFIX.
+    sed -i 's|^ExecStart=/usr/local/bin/vpad$|ExecStart=/usr/bin/vpad|' \
+        "$pkgdir/usr/lib/systemd/user/vpad.service"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

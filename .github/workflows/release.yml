@@ -2,9 +2,10 @@
 #
 # Trigger: Actions tab -> "Release" -> Run workflow, with a version input
 # (e.g. 1.0.0). The workflow validates the version, runs the full test
-# suite, builds .deb / .rpm / kernel-module-package / source-tarball
-# artifacts for that version, tags the repo v<version>, and publishes a
-# GitHub Release with the artifacts attached.
+# suite, builds .deb / .rpm / Arch (.pkg.tar.zst) /
+# kernel-module-package / source-tarball artifacts for that version, tags
+# the repo v<version>, and publishes a GitHub Release with the artifacts
+# attached.
 #
 # Toolchain: the Makefile guard requires GCC >= 12; ubuntu-latest and
 # fedora:latest both ship a new enough GCC.
@@ -105,8 +106,31 @@ jobs:
             build/dist/*.rpm
             build/dist/*.tar.gz
 
+  package-arch:
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm base-devel git
+      - uses: actions/checkout@v4
+      - name: Build Arch packages
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          # makepkg refuses to run as root, so build as a normal user.
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE' && \
+              VPAD_ARCH_NODEPS=1 sh packaging/build-arch.sh '$VERSION'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: build/dist/*.pkg.tar.zst
+
   release:
-    needs: [validate, test, package-deb, package-rpm]
+    needs: [validate, test, package-deb, package-rpm, package-arch]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.validate.outputs.version }}
@@ -130,7 +154,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" \
-              artifacts/*.deb artifacts/*.rpm artifacts/*.tar.gz \
+              artifacts/*.deb artifacts/*.rpm artifacts/*.pkg.tar.zst \
+              artifacts/*.tar.gz \
               --title "vpad v$VERSION" \
               --generate-notes \
               --verify-tag

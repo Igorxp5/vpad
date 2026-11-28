@@ -177,7 +177,13 @@ point `BUILD` at a dedicated directory and follow the same layout.
     ├── stage-kmod.sh         (module source staging, §10.4)
     ├── build-rpm.sh          (.rpm builder, §10.3)
     ├── vpad.spec             (RPM spec, §10.3)
-    └── vpad-kmod.spec        (akmod-vpad/kmod-vpad spec, §10.4)
+    ├── vpad-kmod.spec        (akmod-vpad/kmod-vpad spec, §10.4)
+    ├── build-arch.sh         (Arch package builder, §10.3)
+    └── arch/
+        ├── vpad/PKGBUILD.in          (daemon PKGBUILD template, §10.3)
+        └── vpad-dkms/                (kernel module PKGBUILD + .install, §10.4)
+            ├── PKGBUILD.in
+            └── vpad-dkms.install.in
 ```
 
 ## 3. Runtime architecture
@@ -1348,8 +1354,19 @@ overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
   so the version's first `-` suffix is mapped to `~` for RPM while
   the tarball keeps the original name; `VPAD_RPM_NODEPS=1` skips
   build-dependency checks (used by the gated tests on bare hosts).
+- `packaging/build-arch.sh VERSION` — builds the source tarball via
+  `build-dist.sh`, stages `packaging/arch/*/PKGBUILD.in` into scratch
+  directories with the version, the tarball checksum and the original
+  release string substituted, and runs `makepkg`. Arch `pkgver` may not
+  contain `-`, so a `-` suffix is stripped for the package version while
+  the tarball is repacked under the sanitized name (the RPM `-`→`~` idea,
+  adapted so makepkg's extraction directory matches). The packages
+  install the daemon under `/usr` with the same layout fixes as the
+  `.deb`/`.rpm`; `VPAD_ARCH_NODEPS=1` adds `makepkg --nodeps` (used by
+  the gated tests). `makepkg` refuses to run as root, so the builder must
+  run as a normal user (the release job creates one).
 
-Both packages install under `/usr` (unlike the `make install` default
+All packages install under `/usr` (unlike the `make install` default
 `/usr/local`): the example config is relocated from `$(PREFIX)/etc` to
 `/etc/vpad` and the shipped user unit's `ExecStart` is rewritten to
 `/usr/bin/vpad`. Package builds use dedicated build directories
@@ -1360,12 +1377,16 @@ Release pipeline (`.github/workflows/release.yml`, GitHub Actions):
 triggered **manually** (`workflow_dispatch`) with a `version` input;
 validates the version format, refuses an existing `v<version>` tag,
 runs `make test WERROR=1`, builds the `.deb` (ubuntu runner), the
-`.rpm` and source tarball (fedora container), then creates and pushes
-the annotated tag `v<version>` and publishes a GitHub Release with the
-artifacts attached. Packaging scripts are covered by the CLI test
-suite: invalid-version rejections always run, successful package
-builds run when `dpkg-deb`/`ar`/`rpmbuild` are available and skip
-otherwise.
+`.rpm` and source tarball (fedora container) and the Arch packages
+(`archlinux` container, built as a non-root user), then creates and
+pushes the annotated tag `v<version>` and publishes a GitHub Release
+with the artifacts attached. Packaging scripts are covered by the CLI
+test suite: invalid-version rejections always run, successful package
+builds run when `dpkg-deb`/`ar`/`rpmbuild`/`makepkg` are available and
+skip otherwise. The `packaging/arch/` PKGBUILDs are written to be
+copy-to-AUR ready (a valid checksum for the release tarball and an
+`updpkgsums`-compatible layout); publishing to the AUR is a manual,
+out-of-repo step.
 
 ### 10.4 Kernel module packages (DKMS / akmods)
 
@@ -1387,6 +1408,11 @@ against the target kernel at install time:
   akmods rebuilds the module for each kernel and produces
   `kmod-vpad-<kernel>`. A small `vpad-kmod-common` subpackage satisfies
   the virtual `<kmod>-common` dependency kmodtool emits.
+- Arch: `packaging/arch/vpad-dkms/PKGBUILD.in` (built by
+  `build-arch.sh`) ships the same staged source tree under
+  `/usr/src/vpad-<version>/` (`depends: dkms`); a pacman `.install`
+  scriptlet runs `dkms add`/`dkms install` on `post_install`/
+  `post_upgrade` and `dkms remove --all` on `pre_remove`.
 
 `packaging/stage-kmod.sh <version> <outdir>` is the shared stager: it
 copies `vpad_ctl.c` + `vpad_ctl_uapi.h` and writes the kbuild `Makefile`
@@ -1399,9 +1425,10 @@ version; without `kmodtool` it warns and skips the kernel package. Both
 builders are invoked by `make package`.
 
 The userspace `vpad` package `Recommends: vpad-dkms` (deb) /
-`Recommends: akmod-vpad` (rpm) but never requires them: uinput is the
-default sink and the daemon falls back to it with a logged error when the
-module is absent (§5.3). Loading the module is `sudo modprobe vpad_ctl`.
+`Recommends: akmod-vpad` (rpm) / `optdepends: vpad-dkms` (Arch) but never
+requires them: uinput is the default sink and the daemon falls back to it
+with a logged error when the module is absent (§5.3). Loading the module
+is `sudo modprobe vpad_ctl`.
 
 ## 11. Steam integration
 

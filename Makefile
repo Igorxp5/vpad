@@ -10,9 +10,9 @@
 #   make probe-tests  build tools and run only the SDL3 probe suite
 #   make kernel   build the optional vpad_ctl kernel sink module into
 #                 $(BUILD)/kernel (needs kernel headers; not required)
-#   make package    build .deb, .rpm and kernel-module packages into
-#                   $(BUILD)/dist (needs dpkg-deb and/or rpmbuild; the
-#                   kernel packages also want kmodtool; see packaging/)
+#   make package    build .deb, .rpm, Arch and kernel-module packages into
+#                   $(BUILD)/dist (needs dpkg-deb, rpmbuild and/or makepkg;
+#                   the kernel packages also want kmodtool; see packaging/)
 #   make dist       build a source tarball into $(BUILD)/dist
 #   make clean      remove build outputs
 #   make install    install binary, example config, udev rules, systemd
@@ -319,12 +319,14 @@ endif
 # Distribution packages. The scripts do their own staged builds (in
 # dedicated build directories under $(BUILD)/) and write artifacts to
 # $(BUILD)/dist. Each needs its tooling (dpkg-deb or binutils ar;
-# rpmbuild; kmodtool for the kernel module package) and fails or warns
-# with a clear message when it is missing.
+# rpmbuild; makepkg for Arch; kmodtool for the kernel module package)
+# and fails or warns with a clear message when it is missing. The Arch
+# builder must run as a normal user (makepkg refuses root).
 package:
 	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-deb.sh $(VERSION)
 	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-kmod-deb.sh $(VERSION)
 	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-rpm.sh $(VERSION)
+	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-arch.sh $(VERSION)
 
 dist:
 	VPAD_OUT_DIR="$(BUILD)/dist" sh packaging/build-dist.sh $(VERSION)

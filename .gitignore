@@ -7,6 +7,8 @@ build/
 *.d
 vpad
 !packaging/vpad*
+!packaging/arch/vpad/
+!packaging/arch/vpad/**
 
 # Test and coverage artifacts
 tests/*.test

@@ -30,27 +30,30 @@ make probe           # headless SDL3 probe; needs system SDL3 via pkg-config
 
 ### From a GitHub Release
 
-Prebuilt `.deb` and `.rpm` packages for each release are published on
-the [Releases](https://github.com/Igorxp5/vpad/releases) page:
+Prebuilt `.deb`, `.rpm` and Arch (`.pkg.tar.zst`) packages for each
+release are published on the
+[Releases](https://github.com/Igorxp5/vpad/releases) page:
 
 ```sh
 sudo apt install ./vpad_<version>_amd64.deb     # Debian, Ubuntu, SteamOS
 sudo dnf install ./vpad-<version>.x86_64.rpm    # Fedora
+sudo pacman -U ./vpad-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
 
 The packages install the daemon under `/usr`; their install scripts
 create the `vpad` group (sysusers) and reload the udev rules
-automatically.
+automatically (on Arch, the systemd and udev package hooks do this).
 
 The optional kernel sink (persistent pads across daemon restarts) ships
 as a **separate** source-based package, so it can build against your
-kernel: `vpad-dkms` (Debian/Ubuntu, via DKMS) or `akmod-vpad`
+kernel: `vpad-dkms` (Debian/Ubuntu and Arch, via DKMS) or `akmod-vpad`
 (Fedora/RHEL, via akmods). The daemon works without it. Install it only
 if you want `sink = kernel`:
 
 ```sh
 sudo apt install ./vpad-dkms_<version>_all.deb   # Debian, Ubuntu, SteamOS
 sudo dnf install ./akmod-vpad-<version>.*.rpm    # Fedora
+sudo pacman -U ./vpad-dkms-<version>-1-any.pkg.tar.zst  # Arch Linux
 sudo modprobe vpad_ctl
 ```
 
@@ -111,20 +114,22 @@ systemctl --user enable --now vpad.service
 ## Packaging and releases
 
 ```sh
-make package   # .deb, .rpm and kernel-module packages into build/dist/
-               # (needs dpkg-deb and/or rpmbuild; kmodtool for the module)
+make package   # .deb, .rpm, Arch and kernel-module packages into build/dist/
+               # (needs dpkg-deb, rpmbuild and/or makepkg; kmodtool for the
+               # module; makepkg must not run as root)
 make dist      # build the source tarball into build/dist/
 ```
 
 The scripts `packaging/build-deb.sh`, `packaging/build-kmod-deb.sh`,
-`packaging/build-rpm.sh`, `packaging/stage-kmod.sh` and
-`packaging/build-dist.sh` accept a version argument (default: the
-`VERSION` file). The GitHub **Release** workflow is triggered manually
-from the Actions tab with a version input (e.g. `1.0.0`): it runs the
-full test suite, builds the `.deb`, `.rpm`, kernel-module packages and
-source tarball, tags the repository `v<version>` and publishes a GitHub
-Release with the artifacts attached. See `docs/ARCHITECTURE.md` §10.3
-and §10.4.
+`packaging/build-rpm.sh`, `packaging/build-arch.sh`,
+`packaging/stage-kmod.sh` and `packaging/build-dist.sh` accept a version
+argument (default: the `VERSION` file). The GitHub **Release** workflow
+is triggered manually from the Actions tab with a version input (e.g.
+`1.0.0`): it runs the full test suite, builds the `.deb`, `.rpm`, Arch
+and kernel-module packages plus the source tarball, tags the repository
+`v<version>` and publishes a GitHub Release with the artifacts attached.
+The Arch PKGBUILDs under `packaging/arch/` are also AUR-ready. See
+`docs/ARCHITECTURE.md` §10.3 and §10.4.
 
 ## Running the full test suite
 
