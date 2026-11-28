@@ -402,6 +402,27 @@ wait_log_re() {
     return 1
 }
 
+term_pid() {
+    # term_pid <pid>: SIGTERM, then SIGKILL, each bounded. A daemon
+    # wedged in the kernel (D state) can never be reaped, so the suite
+    # must not sit in a bare wait() on it: report failure and move on.
+    tp_i=0
+    kill -TERM "$1" 2>/dev/null
+    while kill -0 "$1" 2>/dev/null && [ "$tp_i" -lt 40 ]; do
+        sleep 0.5
+        tp_i=$((tp_i + 1))
+    done
+    if kill -0 "$1" 2>/dev/null; then
+        kill -KILL "$1" 2>/dev/null
+        tp_i=0
+        while kill -0 "$1" 2>/dev/null && [ "$tp_i" -lt 20 ]; do
+            sleep 0.5
+            tp_i=$((tp_i + 1))
+        done
+    fi
+    ! kill -0 "$1" 2>/dev/null
+}
+
 if [ "$have_uinput" -eq 0 ] || [ -z "$FAKE_SRC" ] || [ ! -x "$FAKE_SRC" ]; then
     skip "daemon binds fake physical source" \
         "needs a writable /dev/uinput and vpad-fake-source"
@@ -966,7 +987,7 @@ else
         [ -n "$evnode" ] && ev_ctime1=$(stat -c %Y "$evnode/device/uevent" 2>/dev/null)
 
         # Restart the daemon: the pad must NOT be removed or re-registered.
-        kill -TERM "$sinkk1" 2>/dev/null; wait "$sinkk1" 2>/dev/null
+        term_pid "$sinkk1" || bad "the kernel-sink daemon wedged in the kernel (module crash?); a reboot is needed to clear it"
         sleep 0.5
         ev_after=$(slot1_event_node)
         ev_ctime2=""
@@ -1005,8 +1026,8 @@ else
         else
             bad "sink = kernel forwards FF through the vpad_ctl module; send: $(cat "$tmp/ksffsend.log"); source: $(cat "$tmp/ksff.log")"
         fi
-        kill -TERM "$ksff" 2>/dev/null; wait "$ksff" 2>/dev/null
-        kill -TERM "$sinkk2" 2>/dev/null; wait "$sinkk2" 2>/dev/null
+        term_pid "$ksff" || bad "the FF fake source wedged in the kernel; a reboot is needed to clear it"
+        term_pid "$sinkk2" || bad "the restarted kernel-sink daemon wedged in the kernel; a reboot is needed to clear it"
     fi
 fi
 

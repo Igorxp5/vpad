@@ -419,6 +419,7 @@ static int handle_create(struct vpad_ctl_file *f, struct file *filp,
     dev->key_codes = kcalloc(cr->n_keys, sizeof(*dev->key_codes), GFP_KERNEL);
     dev->axes = kcalloc(cr->n_abs, sizeof(*dev->axes), GFP_KERNEL);
     dev->ff_codes = kcalloc(cr->n_ff, sizeof(*dev->ff_codes), GFP_KERNEL);
+    INIT_LIST_HEAD(&dev->owners);
     if ((cr->n_keys && !dev->key_codes) || (cr->n_abs && !dev->axes) ||
         (cr->n_ff && !dev->ff_codes)) {
         ret = -ENOMEM;
@@ -598,13 +599,18 @@ static int handle_emit(struct file *filp, const struct vpad_ctl_emit *em)
         em->ev_type != EV_SYN)
         return -EINVAL;
 
+    /* Keep dev_list_lock across input_event(): a concurrent DESTROY or
+     * module unload must not be able to free the device (and its
+     * input_dev) while we are injecting into it. input_event() is safe
+     * to call under a mutex (as ordinary drivers do). */
     mutex_lock(&dev_list_lock);
     dev = vpad_ctl_find(em->slot);
-    mutex_unlock(&dev_list_lock);
-    if (!dev)
+    if (!dev) {
+        mutex_unlock(&dev_list_lock);
         return -ENODEV;
-
+    }
     input_event(dev->idev, em->ev_type, em->ev_code, em->value);
+    mutex_unlock(&dev_list_lock);
     (void)filp;
     return 0;
 }

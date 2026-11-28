@@ -725,3 +725,17 @@ Tests:
   Verification: `make test WERROR=1` → TOTAL ran=286 passed=282
   skipped=4 failed=0 (skips: the 3 module-gated kernel-sink runtime
   tests without a loaded `vpad_ctl`, plus the standing SDL-probe gate).
+- 2026-11-28 — **M5 phase 3 follow-up: first gated kernel-sink runtime
+  run (module loaded).** Two module-only defects surfaced, both
+  unreachable by the socketpair-seam unit tests: (1) `vpad_ctl_poll()`
+  reported `EPOLLIN` unconditionally and the backend opened the control
+  node without `O_NONBLOCK`, so the daemon's epoll round always fired
+  and the FF-drain read deadlocked it in `D` state (fixed: poll gates
+  on the queue; fd opened `O_NONBLOCK`; `fix(sink)` 2026-11-28);
+  (2) the per-device `owners` list head was never initialized, so the
+  first real CREATE hit the kernel's list `BUG` and wedged the writer
+  (fixed: `INIT_LIST_HEAD`; same-class audit found and closed an EMIT
+  use-after-free race against DESTROY). The gated CLI block now bounds
+  every daemon kill with `term_pid` instead of a bare `wait`, so a
+  kernel-wedged process fails the test with a clear message instead of
+  hanging the suite forever. Facts recorded in RESEARCH §7.5.

@@ -572,6 +572,16 @@ host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
   2026-11-28; fixed on both sides). A `wait_event_interruptible` sleep
   still presents as `D` when the process has blocked SIGINT/SIGTERM,
   and only an unblocked SIGKILL can unwind it.
+- `kzalloc()` leaves `struct list_head` members NULL: the per-device
+  `owners` list was only initialized nowhere but its first `list_add()`
+  (the CREATE path), so the first real CREATE after loading hit the
+  kernel's list-debugging `BUG` and the task holding the module died in
+  `D` state inside `write()` — unrecoverable, module unload impossible,
+  reboot required (host-verified 2026-11-28). Every list member of a
+  zero-allocated struct needs an explicit `INIT_LIST_HEAD()`.
+- Holding a mutex across `input_event()` is safe (ordinary driver
+  practice) and is what keeps a concurrent DESTROY from freeing the
+  device under an in-flight EMIT.
 - A blocking `read()` on the control fd with data pending from
   `kernel_read`-side queues (per-file list + `poll` returning
   `EPOLLIN | POLLRDNORM`) behaves like a socket stream: userspace
