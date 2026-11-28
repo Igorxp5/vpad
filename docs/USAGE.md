@@ -322,6 +322,8 @@ Behavior:
 
 ```sh
 make test WERROR=1                          # full deterministic suite
+make probe-tests                            # SDL3 probe suite only (stop the
+                                            # vpad user service first)
 ./build/bin/vpad doctor                     # what is wrong on this machine
 ./build/bin/vpad --once                     # create pads, neutral, exit
 ```

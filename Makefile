@@ -7,6 +7,7 @@
 #   make            build the vpad daemon
 #   make test       build and run the full test suite (alias: check)
 #   make probe      build the headless SDL3 test tool (needs pkg-config sdl3)
+#   make probe-tests  build tools and run only the SDL3 probe suite
 #   make package    build .deb and .rpm packages into $(BUILD)/dist (needs
 #                   dpkg-deb and/or rpmbuild; see packaging/build-*.sh)
 #   make dist       build a source tarball into $(BUILD)/dist
@@ -145,7 +146,7 @@ endif
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-.PHONY: all test check clean install uninstall probe fake-source sink-ctl package dist kernel
+.PHONY: all test check clean install uninstall probe probe-tests fake-source sink-ctl package dist kernel
 
 all: $(BINDIR)/vpad
 
@@ -232,6 +233,18 @@ endif
 	sh tests/run_tests.sh
 
 check: test
+
+# SDL3 probe suite only, with the environment the gated integration
+# tests need (fake source). Stop the user's vpad service first: its
+# "vpad Slot N" pads would collide by name with the test daemon's.
+probe-tests: $(BINDIR)/vpad $(FAKE_BIN)
+ifeq ($(SDL3_FOUND),yes)
+	$(MAKE) probe
+	VPAD_FAKE_SOURCE_BIN="$(CURDIR)/$(FAKE_BIN)" \
+	sh tests/run_probe_tests.sh "$(CURDIR)/$(PROBE)" "$(CURDIR)/$(BINDIR)/vpad"
+else
+	@echo "vpad: pkg-config sdl3 not found; nothing to run (the suite would skip)" >&2
+endif
 
 # Packaging: binary + example config + udev rules + systemd user
 # service + sysusers group definition. DESTDIR-aware for distro-style
