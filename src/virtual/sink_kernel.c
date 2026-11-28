@@ -268,7 +268,10 @@ static int kernel_create(struct sink *snk, const struct sink_config *cfg)
         ? cfg->device_node
         : VPAD_SINK_KERNEL_DEFAULT_PATH;
 
-    int fd = open(node, O_RDWR | O_CLOEXEC);
+    /* O_NONBLOCK is mandatory: the daemon registers this fd in epoll and
+     * must never sleep in read() (the module's poll may report more than
+     * strictly queued data; a blocking fd deadlocks the event loop). */
+    int fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         int err = errno;
         log_error("cannot open kernel sink node '%s': %s (check that the "
@@ -473,8 +476,9 @@ static int kernel_service_ff(struct sink *snk, struct ff_bridge *bridge)
         return -EINVAL;
     }
 
-    /* Never block the event loop: only drain when something is pending
-     * (the fd may be blocking when it came in through the test seam). */
+    /* Never block the event loop: only drain when poll says data is
+     * queued (the fd is O_NONBLOCK from the daemon; blocking when it came
+     * in through the test seam, so the poll guard is load-bearing). */
     struct pollfd pfd = { .fd = sk->fd, .events = POLLIN };
     int pr = poll(&pfd, 1u, 0);
     if (pr < 0) {

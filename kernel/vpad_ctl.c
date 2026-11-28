@@ -708,10 +708,14 @@ static ssize_t vpad_ctl_read(struct file *filp, char __user *buf,
 static __poll_t vpad_ctl_poll(struct file *filp, poll_table *wait)
 {
     struct vpad_ctl_file *f = filp->private_data;
-    __poll_t mask = 0;
+    __poll_t mask = EPOLLOUT | EPOLLWRNORM; /* writes never block */
+    unsigned long flags;
 
     poll_wait(filp, &f->wait, wait);
-    mask |= EPOLLIN | EPOLLRDNORM; /* writable always */
+    spin_lock_irqsave(&f->qlock, flags);
+    if (!list_empty(&f->queue))
+        mask |= EPOLLIN | EPOLLRDNORM;
+    spin_unlock_irqrestore(&f->qlock, flags);
     return mask;
 }
 

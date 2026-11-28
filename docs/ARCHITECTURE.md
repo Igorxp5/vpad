@@ -911,6 +911,11 @@ Semantics:
   daemon drains them from the event loop (`sink_service_ff`, polled,
   dispatched to the §5.5 bridge, answered with `FF_REPLY`). Requests
   for a slot with no attached owner are dropped.
+- The control fd is registered in the daemon's epoll; `O_NONBLOCK` at
+  `open()` is therefore mandatory (the module's `poll()` must also only
+  report `EPOLLIN` when its queue is non-empty — an always-ready poll on
+  a blocking fd deadlocks the single-threaded event loop in the kernel's
+  read wait, host-verified failure 2026-11-28).
 - `create` performs the `CREATE`/`CREATE_RESULT` handshake bounded by a
   5 s poll timeout; a wedged or hung-up module can never hang the
   daemon. EMIT write failures (`-EPIPE` when the module vanishes) are

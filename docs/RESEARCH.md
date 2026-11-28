@@ -563,6 +563,15 @@ host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
   `SUBSYSTEM=="vpad_ctl"` (the class name) and `KERNEL=="vpad-ctl"`.
   The node defaults to `root:root 0600` until `99-vpad-ctl.rules`
   grants GROUP=vpad MODE=0660.
+- A `poll()` on the control fd that reports `EPOLLIN` unconditionally
+  (instead of only when the per-file queue is non-empty), combined with
+  a userspace fd opened without `O_NONBLOCK`, deadlocks an
+  epoll-based single-threaded reader: the first epoll round always
+  fires, the read then sleeps in the module's wait queue, and the
+  process becomes an unrecoverable `D`-state task (host-verified
+  2026-11-28; fixed on both sides). A `wait_event_interruptible` sleep
+  still presents as `D` when the process has blocked SIGINT/SIGTERM,
+  and only an unblocked SIGKILL can unwind it.
 - A blocking `read()` on the control fd with data pending from
   `kernel_read`-side queues (per-file list + `poll` returning
   `EPOLLIN | POLLRDNORM`) behaves like a socket stream: userspace
