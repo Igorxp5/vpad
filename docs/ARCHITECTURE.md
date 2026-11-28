@@ -158,7 +158,8 @@ at a dedicated directory and follow the same layout.
 │   ├── run_probe_tests.sh
 │   └── tools/
 │       ├── vpad-sdl3-probe.c
-│       └── vpad-fake-source.c   (headless fake physical gamepad)
+│       ├── vpad-fake-source.c   (headless fake physical gamepad)
+│       └── vpad-sink-ctl.c      (kernel sink query/destroy tool)
 └── packaging/
     ├── 99-vpad.rules         (udev fallback classification + group access)
     ├── vpad.service          (systemd user service)
@@ -893,8 +894,14 @@ user→kernel `CREATE` (declare/adopt a slot's pad with its full
 capability description), `DESTROY` (explicitly remove a pad), `EMIT`
 (one `input_event` for a slot; the backend batches a state as
 buttons + axes + `SYN_REPORT`), `FF_REPLY` (answer one queued FF
-request); kernel→user `CREATE_RESULT` (accepted/refused, `reused` flag)
-and `FF_REQUEST` (upload/erase/play from an application on the pad).
+request), `QUERY` (which pad owns a slot); kernel→user
+`CREATE_RESULT` (accepted/refused, `reused` flag), `FF_REQUEST`
+(upload/erase/play from an application on the pad) and `QUERY_RESULT`
+(identity plus a stable `birth_ms` creation timestamp). The daemon
+never uses `QUERY`; the test tool `vpad-sink-ctl` (§14) does, because
+pads registered by bare `input_register_device` have no parent device
+and therefore no `/sys device/uevent` node — `QUERY` is the only
+handle on a pad no daemon currently owns (§12).
 
 Semantics:
 
@@ -1508,13 +1515,20 @@ and asserts it reaches the physical source through the bridge.
 The kernel sink (§5.6) is covered at three levels. The backend protocol
 is unit-tested over the socketpair seam (12.1). The CLI suite tests
 `sink`/`sink_path` parsing (`--check-config` errors and the reported
-`sink =` line) without hardware, and in the uinput-gated block that
-`sink = kernel` with an unusable node logs the fallback and still runs
-on uinput. The module-dependent runtime tests skip unless
-`/dev/vpad-ctl` is accessible: they verify the pad's evdev node survives
-a daemon restart unchanged, the restarted daemon logs the re-adoption,
-and an FF-capable fake source receives the application-side
-upload/play/erase round trip through the module. The suite also asserts
+`sink =` line) without hardware, the `vpad-sink-ctl` tool's usage and
+I/O error paths, and in the uinput-gated block that `sink = kernel`
+with an unusable node logs the fallback and still runs on uinput. The
+module-dependent runtime tests skip unless `/dev/vpad-ctl` is
+accessible and `vpad-sink-ctl` was built: the block first DESTROYs any
+pad a previous run left behind (persistent pads would otherwise poison
+every later name-based test, the SDL probe suite included), then
+verifies creation, that `QUERY` reports an unchanged `birth_ms` across
+a daemon restart (the pad survived, it was not recreated — kernel-sink
+pads have no sysfs `device/uevent` to stat), that the restarted daemon
+logs the re-adoption, and that an FF-capable fake source receives the
+application-side upload round trip through the module; it then
+DESTROYs its pads again and asserts the slot is empty on the way out.
+The suite also asserts
 the user documentation: `docs/USAGE.md` exists, documents every
 subcommand and config key, and is linked from `README.md`.
 

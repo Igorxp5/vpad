@@ -41,9 +41,11 @@ enum vpad_ctl_record_type {
     VPAD_CTL_REC_DESTROY = 2,    /* explicitly remove the pad for `slot` */
     VPAD_CTL_REC_EMIT = 3,       /* forward one struct input_event */
     VPAD_CTL_REC_FF_REPLY = 4,   /* answer one queued FF request */
+    VPAD_CTL_REC_QUERY = 7,      /* ask which pad (if any) owns a slot */
     /* kernel -> userspace */
     VPAD_CTL_REC_CREATE_RESULT = 5, /* answer to CREATE */
-    VPAD_CTL_REC_FF_REQUEST = 6     /* FF upload/erase/play request */
+    VPAD_CTL_REC_FF_REQUEST = 6,    /* FF upload/erase/play request */
+    VPAD_CTL_REC_QUERY_RESULT = 8   /* answer to QUERY */
 };
 
 /* FF request kinds (FF_REPLY.kind must echo the request's kind). */
@@ -156,6 +158,36 @@ struct vpad_ctl_ff_request {
     __u8 pad_[416];
 };
 
+/* QUERY: report the pad currently owning `slot`. The answer is always
+ * exactly one QUERY_RESULT (result 0 = present, -ENODEV = empty slot).
+ * Pads created through this module have no parent device, so they carry
+ * no /sys device/uevent node; QUERY is the only handle userspace has on
+ * a pad while no daemon owns it (test cleanup, persistence checks). */
+struct vpad_ctl_query {
+    __u8 type;                   /* VPAD_CTL_REC_QUERY */
+    __u8 slot;
+    __u8 pad_[438];
+};
+
+/* QUERY_RESULT: outcome of QUERY. `birth_ms` is the pad creation time in
+ * milliseconds since boot (ktime boot clock): it is stable while the
+ * input device stays registered, so comparing it across a daemon restart
+ * proves the pad was kept, not destroyed and recreated. Zero when the
+ * slot is empty. */
+struct vpad_ctl_query_result {
+    __u8 type;                   /* VPAD_CTL_REC_QUERY_RESULT */
+    __u8 slot;
+    __s32 result;                /* 0 = pad present, -ENODEV = slot empty */
+    __u16 bustype;
+    __u16 vendor;
+    __u16 product;
+    __u16 version;
+    __u8 name[64];               /* NUL-terminated device name (present) */
+    __u8 phys[64];               /* NUL-terminated phys id (present) */
+    __u64 birth_ms;              /* creation time, ms since boot clock */
+    __u8 pad_[288];
+};
+
 /* Any record, padded to the ABI size (convenience for readers). */
 union vpad_ctl_any {
     struct vpad_ctl_record hdr;
@@ -163,8 +195,10 @@ union vpad_ctl_any {
     struct vpad_ctl_destroy destroy;
     struct vpad_ctl_emit emit;
     struct vpad_ctl_ff_reply ff_reply;
+    struct vpad_ctl_query query;
     struct vpad_ctl_create_result create_result;
     struct vpad_ctl_ff_request ff_request;
+    struct vpad_ctl_query_result query_result;
 };
 
 #endif /* VPAD_CTL_UAPI_H */

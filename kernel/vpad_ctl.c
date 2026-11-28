@@ -29,8 +29,15 @@
 #include <linux/wait.h>
 #include <linux/jiffies.h>
 #include <linux/input.h>
+#include <linux/build_bug.h>
+#include <linux/timekeeping.h>
 
 #include "vpad_ctl_uapi.h"
+
+static_assert(sizeof(struct vpad_ctl_create) == VPAD_CTL_RECORD_SIZE,
+              "vpad_ctl create record does not match the ABI size");
+static_assert(sizeof(struct vpad_ctl_query_result) == VPAD_CTL_RECORD_SIZE,
+              "vpad_ctl query result record does not match the ABI size");
 
 #define DRV_NAME "vpad_ctl"
 /* Node/device-instance name: the ABI node is /dev/vpad-ctl (uapi
@@ -71,6 +78,7 @@ struct vpad_ctl_dev {
     struct list_head node;
     struct input_dev *idev;
     unsigned int slot;
+    u64 birth_ms;                /* ktime boot ms at creation (QUERY ABI) */
     struct vpad_ctl_file __rcu *owner; /* most recent CREATE; NULL = orphan */
     struct list_head owners;       /* vpad_ctl_ff_link, files owning FF routing */
     u16 *key_codes;                /* advertisement, for re-adopt checks */
@@ -504,6 +512,7 @@ static int handle_create(struct vpad_ctl_file *f, struct file *filp,
 
     input_set_drvdata(dev->idev, dev);
     dev->slot = cr->slot;
+    dev->birth_ms = ktime_get_boottime_ns() / 1000000ULL;
 
     ret = input_register_device(dev->idev);
     if (ret) {
@@ -617,6 +626,37 @@ static int handle_emit(struct file *filp, const struct vpad_ctl_emit *em)
     return 0;
 }
 
+/* QUERY handling; always queues exactly one QUERY_RESULT to f. */
+static int handle_query(struct vpad_ctl_file *f, unsigned int slot)
+{
+    struct vpad_ctl_query_result res;
+    struct vpad_ctl_dev *dev;
+
+    memset(&res, 0, sizeof(res));
+    res.type = VPAD_CTL_REC_QUERY_RESULT;
+    res.slot = (__u8)slot;
+
+    mutex_lock(&dev_list_lock);
+    dev = slot ? vpad_ctl_find(slot) : NULL;
+    if (!dev) {
+        mutex_unlock(&dev_list_lock);
+        res.result = -ENODEV;
+        return vpad_ctl_queue_put(f, &res);
+    }
+    res.result = 0;
+    res.bustype = dev->idev->id.bustype;
+    res.vendor = dev->idev->id.vendor;
+    res.product = dev->idev->id.product;
+    res.version = dev->idev->id.version;
+    strscpy((char *)res.name, dev->idev->name ? dev->idev->name : "",
+            sizeof(res.name));
+    strscpy((char *)res.phys, dev->idev->phys ? dev->idev->phys : "",
+            sizeof(res.phys));
+    res.birth_ms = dev->birth_ms;
+    mutex_unlock(&dev_list_lock);
+    return vpad_ctl_queue_put(f, &res);
+}
+
 static ssize_t vpad_ctl_write(struct file *filp, const char __user *buf,
                               size_t len, loff_t *ppos)
 {
@@ -661,6 +701,14 @@ static ssize_t vpad_ctl_write(struct file *filp, const char __user *buf,
         case VPAD_CTL_REC_FF_REPLY:
             /* Fire-and-forget: userspace answers are not inspected. */
             break;
+        case VPAD_CTL_REC_QUERY: {
+            struct vpad_ctl_query q;
+
+            if (copy_from_user(&q, rec, sizeof(q)))
+                return -EFAULT;
+            handle_query(f, q.slot);
+            break;
+        }
         default:
             pr_warn_ratelimited(DRV_NAME ": unknown record type %u from "
                                 "userspace ignored\n", hdr.type);

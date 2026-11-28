@@ -34,6 +34,10 @@ _Static_assert(sizeof(struct vpad_ctl_emit) == VPAD_CTL_RECORD_SIZE,
                "emit record must match the module ABI");
 _Static_assert(sizeof(struct vpad_ctl_ff_request) == VPAD_CTL_RECORD_SIZE,
                "ff request record must match the module ABI");
+_Static_assert(sizeof(struct vpad_ctl_query) == VPAD_CTL_RECORD_SIZE,
+               "query record must match the module ABI");
+_Static_assert(sizeof(struct vpad_ctl_query_result) == VPAD_CTL_RECORD_SIZE,
+               "query result record must match the module ABI");
 
 /* Wait bounded by polls so a wedged module can never hang the daemon. */
 #define KERNEL_CREATE_TIMEOUT_MS 5000

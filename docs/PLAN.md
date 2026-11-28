@@ -739,3 +739,18 @@ Tests:
   every daemon kill with `term_pid` instead of a bare `wait`, so a
   kernel-wedged process fails the test with a clear message instead of
   hanging the suite forever. Facts recorded in RESEARCH §7.5.
+- 2026-11-28 — **M5 phase 3 follow-up: second gated run, module ABI
+  gains QUERY.** The first fully-loaded run reached all three gated
+  kernel-sink runtime tests; two failed for test-design reasons and one
+  defect surfaced: (1) `CREATE_RESULT.reused` was zeroed by the reply
+  path's `memset`, so kernel-side re-adoptions were logged as fresh
+  creations (fixed); (2) kernel-sink pads (and uinput pads) have no
+  sysfs `device/uevent`, so the persistence check's ctime probe found
+  nothing (fixed: new `QUERY`/`QUERY_RESULT` records with a boot-clock
+  `birth_ms`, plus the `vpad-sink-ctl` test tool for query/destroy);
+  (3) the FF check grepped the fake source's exit-only `ff-stats` line
+  while it was still running (fixed: wait for the forwarded upload, let
+  the source exit by itself, then check stats). The gated block now
+  pre-DESTROYs stale pads (persistence by design made an earlier run
+  poison the SDL probe suite with a second `vpad Slot 1`) and cleans up
+  on the way out. Facts in RESEARCH §7.5; ABI in ARCHITECTURE §5.6.

@@ -953,81 +953,145 @@ else
     fi
     kill -TERM "$sinkfb" 2>/dev/null; wait "$sinkfb" 2>/dev/null
 
+    # --- vpad-sink-ctl: the module query/cleanup tool --------------------------
+    SINK_CTL=${VPAD_SINK_CTL_BIN:-}
+    if [ -z "$SINK_CTL" ] || [ ! -x "$SINK_CTL" ]; then
+        skip "vpad-sink-ctl rejects bad usage clearly" "needs VPAD_SINK_CTL_BIN"
+        skip "vpad-sink-ctl reports a failed exchange clearly" "needs VPAD_SINK_CTL_BIN"
+    else
+        check "vpad-sink-ctl rejects bad usage clearly" 1 "usage:" "$SINK_CTL"
+        check "vpad-sink-ctl rejects an invalid slot" 1 "invalid slot" \
+            "$SINK_CTL" --path /dev/null query 0
+        check "vpad-sink-ctl reports a failed exchange clearly" 1 "failed" \
+            "$SINK_CTL" --path /dev/null query 1
+    fi
+
     # --- sink = kernel: persistence through the loaded vpad_ctl module ---------
+    # Pads created through the module are persistent by design: they live
+    # until DESTROY or rmmod. So this block first destroys stale pads a
+    # previous run may have left (they would poison every later name-based
+    # test, including the SDL probe suite) and destroys everything it
+    # created again on the way out. Kernel-sink pads have no sysfs parent
+    # device (no device/uevent), so the persistence handle is the module's
+    # QUERY birth time through vpad-sink-ctl, not a ctime.
+    SINK_CTL=${VPAD_SINK_CTL_BIN:-}
     if [ ! -e /dev/vpad-ctl ] || [ ! -r /dev/vpad-ctl ] || [ ! -w /dev/vpad-ctl ]; then
+        skip "sink = kernel creates the pad through vpad_ctl" \
+            "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
         skip "sink = kernel keeps pads alive across a daemon restart" \
             "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
         skip "the restarted daemon re-adopts the persistent pad" \
             "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+        skip "kernel-sink daemon binds the FF-capable source" \
+            "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
         skip "sink = kernel forwards FF through the vpad_ctl module" \
             "needs the loaded vpad_ctl module and an accessible /dev/vpad-ctl"
+    elif [ -z "$SINK_CTL" ] || [ ! -x "$SINK_CTL" ]; then
+        skip "sink = kernel creates the pad through vpad_ctl" \
+            "needs the vpad-sink-ctl test tool (VPAD_SINK_CTL_BIN)"
+        skip "sink = kernel keeps pads alive across a daemon restart" \
+            "needs the vpad-sink-ctl test tool (VPAD_SINK_CTL_BIN)"
+        skip "the restarted daemon re-adopts the persistent pad" \
+            "needs the vpad-sink-ctl test tool (VPAD_SINK_CTL_BIN)"
+        skip "kernel-sink daemon binds the FF-capable source" \
+            "needs the vpad-sink-ctl test tool (VPAD_SINK_CTL_BIN)"
+        skip "sink = kernel forwards FF through the vpad_ctl module" \
+            "needs the vpad-sink-ctl test tool (VPAD_SINK_CTL_BIN)"
     else
-        # The pad's own evdev node is the only handle we need: its uevent
-        # ctime records when the input device was (re)registered.
-        slot1_event_node() {
-            for n in /dev/input/event*; do
-                [ -e "$n" ] || continue
-                phys=$(sed -n 's/^PHYS=//p' "$n/device/uevent" 2>/dev/null)
-                [ "$phys" = "vpad/slot1" ] && { printf '%s\n' "$n"; return 0; }
-            done
-            return 1
+        sink_ctl() { "$SINK_CTL" --path /dev/vpad-ctl "$@" 2>&1; }
+        sink_birth() {
+            sink_ctl query "$1" | sed -n 's/.*birth_ms=\([0-9][0-9]*\).*/\1/p'
         }
 
-        printf '[general]\nslots = 1\nsocket = none\nsink = kernel\n' \
-            > "$tmp/sinkk.ini"
-        "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk1.log" 2>&1 &
-        sinkk1=$!
-        if wait_log "$tmp/sinkk1.log" "created virtual pad 'vpad Slot 1'" 20; then
-            ok "sink = kernel creates the pad through vpad_ctl"
-        else
-            bad "sink = kernel creates the pad through vpad_ctl; log: $(cat "$tmp/sinkk1.log")"
-        fi
-        evnode=$(slot1_event_node)
-        ev_ctime1=""
-        [ -n "$evnode" ] && ev_ctime1=$(stat -c %Y "$evnode/device/uevent" 2>/dev/null)
-
-        # Restart the daemon: the pad must NOT be removed or re-registered.
-        term_pid "$sinkk1" || bad "the kernel-sink daemon wedged in the kernel (module crash?); a reboot is needed to clear it"
-        sleep 0.5
-        ev_after=$(slot1_event_node)
-        ev_ctime2=""
-        [ -n "$ev_after" ] && ev_ctime2=$(stat -c %Y "$ev_after/device/uevent" 2>/dev/null)
-        if [ -n "$evnode" ] && [ "$ev_after" = "$evnode" ] && \
-           [ -n "$ev_ctime1" ] && [ "$ev_ctime2" = "$ev_ctime1" ]; then
-            ok "sink = kernel keeps pads alive across a daemon restart"
-        else
-            bad "sink = kernel keeps pads alive across a daemon restart (node: '$evnode' -> '$ev_after', ctime: '$ev_ctime1' -> '$ev_ctime2')"
+        # Pre-clean: pads from an earlier run would make CREATE re-adopt
+        # instead of create and collide with every name-based lookup.
+        sink_ctl destroy 1 >/dev/null
+        ksink=1
+        if sink_ctl query 1 | grep -q "present"; then
+            bad "kernel-sink tests cannot start: slot 1 still holds a pad after DESTROY"
+            ksink=0
         fi
 
-        "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk2.log" 2>&1 &
-        sinkk2=$!
-        if wait_log "$tmp/sinkk2.log" "re-adopted persistent virtual pad 'vpad Slot 1'" 20; then
-            ok "the restarted daemon re-adopts the persistent pad"
-        else
-            bad "the restarted daemon re-adopts the persistent pad; log: $(cat "$tmp/sinkk2.log")"
+        if [ "$ksink" -eq 1 ]; then
+            printf '[general]\nslots = 1\nsocket = none\nsink = kernel\n' \
+                > "$tmp/sinkk.ini"
+            "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk1.log" 2>&1 &
+            sinkk1=$!
+            if wait_log "$tmp/sinkk1.log" "created virtual pad 'vpad Slot 1'" 20; then
+                ok "sink = kernel creates the pad through vpad_ctl"
+            else
+                bad "sink = kernel creates the pad through vpad_ctl; log: $(cat "$tmp/sinkk1.log")"
+                ksink=0
+            fi
+            birth1=$(sink_birth 1)
+
+            # Restart the daemon: the pad (and its creation time) survive.
+            term_pid "$sinkk1" \
+                || bad "the kernel-sink daemon wedged in the kernel (module crash?); a reboot is needed to clear it"
+            sleep 0.5
+            birth2=$(sink_birth 1)
+            if [ "$ksink" -eq 1 ] && [ -n "$birth1" ] && [ "$birth1" = "$birth2" ]; then
+                ok "sink = kernel keeps pads alive across a daemon restart"
+            else
+                bad "sink = kernel keeps pads alive across a daemon restart (QUERY birth: '$birth1' -> '$birth2')"
+                ksink=0
+            fi
+
+            if [ "$ksink" -eq 1 ]; then
+                "$VPAD" --config "$tmp/sinkk.ini" >"$tmp/sinkk2.log" 2>&1 &
+                sinkk2=$!
+                if wait_log "$tmp/sinkk2.log" "re-adopted persistent virtual pad 'vpad Slot 1'" 20; then
+                    ok "the restarted daemon re-adopts the persistent pad"
+                else
+                    bad "the restarted daemon re-adopts the persistent pad; log: $(cat "$tmp/sinkk2.log")"
+                    ksink=0
+                fi
+            fi
+
+            # FF over the module: a fake FF-capable source binds to the
+            # pad, then an app-side upload must round-trip: the kernel
+            # accepts it on the pad, queues an FF_REQUEST, the daemon
+            # forwards it, and the physical source carries out the
+            # EVIOCSFF. The fake source prints its ff-stats only when it
+            # exits normally (duration), so wait for that, not for a kill.
+            if [ "$ksink" -eq 1 ]; then
+                "$FAKE_SRC" --ff --name "vpad KSinkFF" --phys vpadm5ksinkff \
+                    --duration 12 --press-at 99999999 >"$tmp/ksff.log" 2>&1 &
+                ksff=$!
+                if wait_log_re "$tmp/sinkk2.log" \
+                    "source 'vpad KSinkFF'.*bound to slot 1" 30; then
+                    ok "kernel-sink daemon binds the FF-capable source"
+                else
+                    bad "kernel-sink daemon binds the FF-capable source; log: $(cat "$tmp/sinkk2.log")"
+                    ksff=""
+                fi
+                if [ -n "$ksff" ] && \
+                   "$FAKE_SRC" --send-ff "vpad Slot 1" >"$tmp/ksffsend.log" 2>&1; then
+                    if wait_log "$tmp/ksff.log" "ff upload type=0x50" 40; then
+                        ok "sink = kernel forwards FF through the vpad_ctl module"
+                    else
+                        bad "sink = kernel forwards FF through the vpad_ctl module; send: $(cat "$tmp/ksffsend.log"); source: $(cat "$tmp/ksff.log")"
+                    fi
+                else
+                    bad "sink = kernel forwards FF through the vpad_ctl module; send: $(cat "$tmp/ksffsend.log" 2>/dev/null)"
+                fi
+                if [ -n "$ksff" ]; then
+                    term_pid "$sinkk2" \
+                        || bad "the restarted kernel-sink daemon wedged in the kernel; a reboot is needed to clear it"
+                    wait "$ksff" 2>/dev/null   # bounded by --duration
+                    if ! grep -qF "ff-stats uploads=2" "$tmp/ksff.log"; then
+                        bad "kernel-sink FF bridge uploaded exactly the two representable effects; source: $(cat "$tmp/ksff.log")"
+                    fi
+                fi
+            fi
         fi
 
-        # FF over the module: a fake FF-capable source binds to the pad,
-        # then an app-side upload+play+erase must round-trip: the kernel
-        # accepts the upload on the pad, the daemon forwards it through
-        # the module's queue, and the physical source sees it.
-        "$FAKE_SRC" --ff --name "vpad KSinkFF" --phys vpadm5ksinkff \
-            --duration 15 --press-at 99999999 >"$tmp/ksff.log" 2>&1 &
-        ksff=$!
-        if wait_log_re "$tmp/sinkk2.log" \
-            "source 'vpad KSinkFF'.*bound to slot 1" 30; then
-            ok "kernel-sink daemon binds the FF-capable source"
-        else
-            bad "kernel-sink daemon binds the FF-capable source; log: $(cat "$tmp/sinkk2.log")"
+        # Leave no persistent pad behind: everything after this block
+        # (probe tests included) finds pads by name.
+        sink_ctl destroy 1 >/dev/null
+        if sink_ctl query 1 | grep -q "present"; then
+            bad "kernel-sink cleanup failed: slot 1 still holds a pad; later name-based tests may see a stale 'vpad Slot 1'"
         fi
-        if "$FAKE_SRC" --send-ff "vpad Slot 1" >"$tmp/ksffsend.log" 2>&1 && \
-           grep -qF "ff-stats uploads=2" "$tmp/ksff.log"; then
-            ok "sink = kernel forwards FF through the vpad_ctl module"
-        else
-            bad "sink = kernel forwards FF through the vpad_ctl module; send: $(cat "$tmp/ksffsend.log"); source: $(cat "$tmp/ksff.log")"
-        fi
-        term_pid "$ksff" || bad "the FF fake source wedged in the kernel; a reboot is needed to clear it"
-        term_pid "$sinkk2" || bad "the restarted kernel-sink daemon wedged in the kernel; a reboot is needed to clear it"
     fi
 fi
 

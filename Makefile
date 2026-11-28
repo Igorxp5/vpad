@@ -126,6 +126,7 @@ KDIR ?= /lib/modules/$(shell uname -r)/build
 
 PROBE    := $(BINDIR)/vpad-sdl3-probe
 FAKE_BIN := $(BINDIR)/vpad-fake-source
+SINKCTL  := $(BINDIR)/vpad-sink-ctl
 
 # SDL3 is optional: it is only needed by the headless probe test tool.
 PKG_CONFIG := pkg-config
@@ -144,7 +145,7 @@ endif
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-.PHONY: all test check clean install uninstall probe fake-source package dist kernel
+.PHONY: all test check clean install uninstall probe fake-source sink-ctl package dist kernel
 
 all: $(BINDIR)/vpad
 
@@ -176,6 +177,15 @@ $(FAKE_BIN): tests/tools/vpad-fake-source.c | $(BUILD)
 	@mkdir -p $(BINDIR)
 	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -o $@ $< $(LDFLAGS) $(LDLIBS)
 
+# Query/destroy tool for the optional vpad_ctl kernel sink: the gated
+# tests use it to clean up persistent pads and to prove a pad survived a
+# daemon restart (stable QUERY birth time) without kernel-log parsing.
+sink-ctl: $(SINKCTL)
+
+$(SINKCTL): tests/tools/vpad-sink-ctl.c | $(BUILD)
+	@mkdir -p $(BINDIR)
+	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) -o $@ $< $(LDFLAGS) $(LDLIBS)
+
 # Headless SDL3 probe used by the test suite. Requires system SDL3 via
 # pkg-config; fails early with a clear message when SDL3 is absent.
 probe:
@@ -203,7 +213,7 @@ kernel:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/kernel modules
 	@echo "vpad: built kernel/vpad_ctl.ko (load with sudo insmod, see docs/USAGE.md)"
 
-test: $(BINDIR)/vpad $(BINDIR)/vpad-tests $(FAKE_BIN)
+test: $(BINDIR)/vpad $(BINDIR)/vpad-tests $(FAKE_BIN) $(SINKCTL)
 ifeq ($(SDL3_FOUND),yes)
 	$(MAKE) probe
 endif
@@ -217,6 +227,7 @@ endif
 	VPAD_TESTS_BIN="$(CURDIR)/$(BINDIR)/vpad-tests" \
 	VPAD_PROBE_BIN="$(CURDIR)/$(PROBE)" \
 	VPAD_FAKE_SOURCE_BIN="$(CURDIR)/$(FAKE_BIN)" \
+	VPAD_SINK_CTL_BIN="$(CURDIR)/$(SINKCTL)" \
 	VPAD_REPO_DIR="$(CURDIR)" \
 	sh tests/run_tests.sh
 

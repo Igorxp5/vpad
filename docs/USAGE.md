@@ -294,7 +294,10 @@ Behavior:
   recreation is refused (`-EEXIST`) when the module holds a pad with a
   different identity or capabilities.
 - Stopping or killing the daemon never removes the pads; they stay
-  present until an explicit destroy or the module is unloaded.
+  present until an explicit destroy or the module is unloaded. To
+  remove one pad without unloading the module, use the development
+  tool built by `make test`: `build/bin/vpad-sink-ctl destroy N`
+  (`vpad-sink-ctl query N` shows what a slot currently holds).
 - Force feedback on the pads is routed through the daemon to the bound
   controller exactly as with uinput.
 - **The module is never required.** With `sink = kernel` but no loaded

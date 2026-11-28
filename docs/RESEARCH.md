@@ -586,6 +586,14 @@ host's headers (Fedora, kernel 7.3.4-200.fc44.x86_64, 2026-11-28):
   logged a kernel-side re-adoption as a fresh creation
   (host-verified 2026-11-28; fixed by carrying the value in a local and
   setting it after the memset).
+- `input_register_device()` with no parent device puts the pad under
+  `/sys/devices/virtual/input/inputN` with **no `device/` child and no
+  `device/uevent` file** — a `PHYS=`/ctime probe through that path
+  finds nothing (uinput pads are virtual too; they lack it as well).
+  Persistence checks must ask the module itself; hence the ABI's
+  `QUERY`/`QUERY_RESULT` records with a stable boot-clock `birth_ms`.
+- `ktime_get_boottime_ns()` (timekeeping.h) is the boot-clock name in
+  the kernel headers; there is no `ktime_get_boot_ns()`.
 - Holding a mutex across `input_event()` is safe (ordinary driver
   practice) and is what keeps a concurrent DESTROY from freeing the
   device under an in-flight EMIT.
