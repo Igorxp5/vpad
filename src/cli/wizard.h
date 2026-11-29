@@ -76,9 +76,13 @@ size_t wizard_line_count(const struct vpad_wizard *w);
 int wizard_line(const struct vpad_wizard *w, size_t i, char *dst,
                 size_t dst_size);
 
-/* Blocking seam: read input_event structs from fd until one is a press
- * (EV_KEY value 1, EV_ABS value != 0) and report it. Returns 0, -EIO on
- * EOF or read error. */
+/* Drain seam: read queued input_event structs from fd until one is a
+ * press (EV_KEY value 1, EV_ABS value != 0) and report it. Benign
+ * events (releases, EV_ABS to 0, EV_SYN, EV_MSC, autorepeats) are
+ * discarded. The fd must be O_NONBLOCK: when the queue drains without a
+ * press this returns without blocking, so the caller keeps polling and
+ * stays responsive to stdin commands. Returns 0 on a press, -EAGAIN
+ * when only benign events were queued, -EIO on EOF or read error. */
 int wizard_wait_press(int fd, struct wiz_press *out);
 
 #endif /* VPAD_CLI_WIZARD_H */

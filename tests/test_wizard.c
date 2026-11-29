@@ -6,6 +6,7 @@
 #include "test.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -425,6 +426,48 @@ static int wiz_wait_press_pipe(void)
     return 0;
 }
 
+/* Regression test for the muting bug: on the non-blocking fd the wizard
+ * uses, a queue holding only benign events must return -EAGAIN instead
+ * of blocking in read(); otherwise the CLI's poll loop never polls stdin
+ * again and 'n'/'b'/'q' are silently ignored. */
+static int wiz_wait_press_nonblocking_drain(void)
+{
+    int fds[2];
+    if (pipe(fds) != 0) {
+        return 77;
+    }
+    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) != 0) {
+        close(fds[1]);
+        close(fds[0]);
+        return 77;
+    }
+    struct input_event evs[3];
+    memset(evs, 0, sizeof(evs));
+    evs[0] = (struct input_event){ .type = EV_KEY, .code = BTN_TL,
+                                    .value = 0 };  /* release: benign */
+    evs[1] = (struct input_event){ .type = EV_ABS, .code = ABS_Z,
+                                    .value = 0 };  /* neutral: benign */
+    evs[2] = (struct input_event){ .type = EV_SYN, .code = SYN_REPORT,
+                                    .value = 0 };  /* syn: benign */
+    ssize_t n = write(fds[1], evs, sizeof(evs));
+    EXPECT_EQ_INT(n, (ssize_t)sizeof(evs));
+
+    struct wiz_press press;
+    EXPECT_EQ_INT(wizard_wait_press(fds[0], &press), -EAGAIN);
+
+    /* A press queued afterwards is picked up by the next drain call. */
+    struct input_event press_ev = { .type = EV_KEY, .code = BTN_NORTH,
+                                     .value = 1 };
+    n = write(fds[1], &press_ev, sizeof(press_ev));
+    EXPECT_EQ_INT(n, (ssize_t)sizeof(press_ev));
+    EXPECT_EQ_INT(wizard_wait_press(fds[0], &press), 0);
+    EXPECT_EQ_INT(press.ev_type, EV_KEY);
+    EXPECT_EQ_INT(press.code, BTN_NORTH);
+    close(fds[1]);
+    close(fds[0]);
+    return 0;
+}
+
 void suite_wizard(void)
 {
     RUN(wiz_order_and_first);
@@ -446,4 +489,5 @@ void suite_wizard(void)
     RUN(wiz_rejects_unnamed_code);
     RUN(wiz_wait_press_captures_sign);
     RUN(wiz_wait_press_pipe);
+    RUN(wiz_wait_press_nonblocking_drain);
 }

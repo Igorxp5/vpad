@@ -275,6 +275,19 @@ int wizard_wait_press(int fd, struct wiz_press *out)
     for (;;) {
         struct input_event ev;
         ssize_t n = read(fd, &ev, sizeof(ev));
+        if (n < 0) {
+            int err = errno;
+            if (err == EINTR) {
+                continue;
+            }
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                return -EAGAIN; /* drained: no press queued */
+            }
+            return -EIO;
+        }
+        if (n == 0) {
+            return -EIO; /* device gone */
+        }
         if (n != (ssize_t)sizeof(ev)) {
             return -EIO;
         }
