@@ -1,0 +1,26 @@
+# vpad pacman .install hook (Arch Linux), staged by packaging/build-arch.sh.
+#
+# The sysusers fragment is applied by systemd's own pacman hook, but no
+# hook adds users to the resulting group, so vpad ships this one. It
+# calls the packaged helper (added to the 'vpad' group: $SUDO_USER when
+# known, else every human user, UID >= 1000). The helper never fails the
+# pacman transaction and prints the remaining manual hints (re-login,
+# optional 'input' group, service enable).
+
+add_vpad_group() {
+    if [ -x /usr/lib/vpad/vpad-group-setup.sh ]; then
+        /usr/lib/vpad/vpad-group-setup.sh || true
+    else
+        echo "vpad: add daemon users to the 'vpad' group with"
+        echo "vpad: 'usermod -aG vpad <user>', then re-login."
+    fi
+    echo "vpad: enable the service with 'systemctl --user enable --now vpad.service'."
+}
+
+post_install() {
+    add_vpad_group
+}
+
+post_upgrade() {
+    add_vpad_group
+}

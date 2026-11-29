@@ -16,9 +16,10 @@
 #   make dist       build a source tarball into $(BUILD)/dist
 #   make clean      remove build outputs
 #   make install    install binary, example config, udev rules, systemd
-#                   user service and sysusers file (PREFIX, DESTDIR);
-#                   with empty DESTDIR also runs systemd-sysusers and
-#                   reloads udev
+#                   user service, sysusers file and group-setup helper
+#                   (PREFIX, DESTDIR); with empty DESTDIR also runs
+#                   systemd-sysusers, adds the installer/human users to
+#                   the 'vpad' group and reloads udev
 #   make uninstall  remove installed files
 #
 # Variables:
@@ -267,12 +268,14 @@ else
 endif
 
 # Packaging: binary + example config + udev rules + systemd user
-# service + sysusers group definition. DESTDIR-aware for distro-style
-# staging; `make uninstall` removes exactly what `make install` writes.
-# A host install (empty DESTDIR) also applies the group definition
-# (systemd-sysusers) and reloads udev, so `sudo make install` alone
-# completes the system setup; the daemon user's group membership
-# (usermod -aG vpad,input) stays a per-user step.
+# service + sysusers group definition + vpad-group-setup helper.
+# DESTDIR-aware for distro-style staging; `make uninstall` removes
+# exactly what `make install` writes. A host install (empty DESTDIR)
+# also applies the group definition (systemd-sysusers), adds the
+# installer/human users to the 'vpad' group through the helper script,
+# and reloads udev, so `sudo make install` alone completes the system
+# setup. The optional 'input' group membership (physical pad reads
+# outside a login session) stays a per-user step.
 install: all
 	install -Dm755 $(BINDIR)/vpad $(DESTDIR)$(PREFIX)/bin/vpad
 	install -Dm644 packaging/vpad.ini.example \
@@ -285,6 +288,8 @@ install: all
 		$(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	install -Dm644 packaging/vpad.sysusers \
 		$(DESTDIR)$(SYSUSERS_DIR)/vpad.conf
+	install -Dm755 packaging/vpad-group-setup.sh \
+		$(DESTDIR)$(PREFIX)/lib/vpad/vpad-group-setup.sh
 ifeq ($(DESTDIR),)
 	@if command -v systemd-sysusers >/dev/null 2>&1; then \
 		systemd-sysusers $(SYSUSERS_DIR)/vpad.conf || \
@@ -292,15 +297,18 @@ ifeq ($(DESTDIR),)
 	else \
 		echo "vpad: systemd-sysusers not found; create the 'vpad' group manually" >&2; \
 	fi
+	@$(PREFIX)/lib/vpad/vpad-group-setup.sh || \
+		echo "vpad: warning: group setup failed; run 'usermod -aG vpad <user>' manually" >&2
 	@if command -v udevadm >/dev/null 2>&1; then \
 		udevadm control --reload-rules || \
 			echo "vpad: warning: udev rule reload failed; run 'sudo udevadm control --reload-rules && sudo udevadm trigger' manually" >&2; \
 		udevadm trigger --subsystem-match=input || true; \
 		udevadm trigger --sysname-match=uinput || true; \
 	fi
-	@echo "vpad: done. Add each daemon user with: sudo usermod -aG vpad,input <user> (then re-login)"
+	@echo "vpad: done. Optional: for physical pad access outside a login" \
+		"session, also 'sudo usermod -aG input <user>' (then re-login)"
 else
-	@echo "vpad: DESTDIR staging: skipping systemd-sysusers and udev reload"
+	@echo "vpad: DESTDIR staging: skipping systemd-sysusers, group setup and udev reload"
 endif
 
 uninstall:
@@ -310,6 +318,8 @@ uninstall:
 	rm -f $(DESTDIR)$(UDEV_RULES_DIR)/99-vpad-ctl.rules
 	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/vpad.service
 	rm -f $(DESTDIR)$(SYSUSERS_DIR)/vpad.conf
+	rm -f $(DESTDIR)$(PREFIX)/lib/vpad/vpad-group-setup.sh
+	rmdir $(DESTDIR)$(PREFIX)/lib/vpad 2>/dev/null || true
 ifeq ($(DESTDIR),)
 	@if command -v udevadm >/dev/null 2>&1; then \
 		udevadm control --reload-rules || true; \

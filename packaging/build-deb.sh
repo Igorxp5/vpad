@@ -110,8 +110,9 @@ Description: virtual Xbox 360 gamepad daemon
  vpad creates persistent virtual Xbox 360 pads through uinput and binds
  physical controllers to them, so emulators (Cemu, PCSX2) and Steam see
  a stable controller identity. Ships the daemon, the udev rules granting
- the 'vpad' group access to /dev/uinput, the systemd user service and
- the sysusers group definition.
+ the 'vpad' group access to /dev/uinput, the systemd user service, the
+ sysusers group definition and a helper that adds installer/human users
+ to the 'vpad' group on install.
 EOF
 
 cat > "$debroot/DEBIAN/postinst" <<'EOF'
@@ -121,6 +122,15 @@ set -e
 if command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers /usr/lib/sysusers.d/vpad.conf || true
 fi
+# Add the sudo invoker (or, if unknown, every human user) to the 'vpad'
+# group. The helper never fails the install and prints the remaining
+# manual hints (re-login, optional 'input' group, service enable).
+if [ -x /usr/lib/vpad/vpad-group-setup.sh ]; then
+    /usr/lib/vpad/vpad-group-setup.sh || true
+else
+    echo "vpad: add daemon users to the 'vpad' group with"
+    echo "vpad: 'usermod -aG vpad <user>', then re-login."
+fi
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
     udevadm trigger --subsystem-match=input || true
@@ -128,7 +138,6 @@ if command -v udevadm >/dev/null 2>&1; then
     # above never re-applies the 'vpad' group/0660 rule to its node.
     udevadm trigger --sysname-match=uinput || true
 fi
-echo "vpad: add daemon users to the 'vpad' and 'input' groups, then"
 echo "vpad: enable the service with 'systemctl --user enable --now vpad.service'."
 EOF
 chmod 755 "$debroot/DEBIAN/postinst"

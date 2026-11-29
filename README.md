@@ -41,8 +41,17 @@ sudo pacman -U ./vpad-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
 
 The packages install the daemon under `/usr`; their install scripts
-create the `vpad` group (sysusers) and reload the udev rules
-automatically (on Arch, the systemd and udev package hooks do this).
+create the `vpad` group (sysusers), add you to it (the `sudo` invoker,
+or — when that is unknown — every human user), and reload the udev
+rules automatically (on Arch, the systemd and udev package hooks apply
+the group, and the shipped pacman hook adds the users).
+
+Group membership only activates at the next login, so after installing
+**log out and back in**, then enable the service once per user:
+
+```sh
+systemctl --user enable --now vpad.service
+```
 
 The optional kernel sink (persistent pads across daemon restarts) ships
 as a **separate** source-based package, so it can build against your
@@ -60,21 +69,23 @@ sudo modprobe vpad_ctl
 ### From source
 
 ```sh
-sudo make install                       # does the full system setup
-sudo usermod -aG vpad,input $USER       # then log out and back in
+sudo make install    # does the full system setup, group membership included
 ```
 
 One `sudo make install` stages the binary, the example config, the udev
 rule (`99-vpad.rules`: `vpad`-group access to `/dev/uinput` plus the
-pad classification fallback), the systemd user unit (`vpad.service`)
-and the sysusers file; it then creates the `vpad` group
-(`systemd-sysusers`), reloads the udev rules and re-applies them to
+pad classification fallback), the systemd user unit (`vpad.service`),
+the sysusers file and the group-setup helper
+(`/usr/local/lib/vpad/vpad-group-setup.sh`); it then creates the `vpad`
+group (`systemd-sysusers`), adds your user to it (the `sudo` invoker,
+or — when that is unknown — every human user), reloads the udev rules
+and re-applies them to
 the existing devices — including the `/dev/uinput` node itself, which
 lives in the `misc` subsystem, so a plain input-subsystem trigger
 would miss it. `make uninstall` removes exactly those files and
 reloads udev again; both honor `DESTDIR` and `PREFIX`. Staged installs
 (`DESTDIR=...`, used by the packaging scripts) skip the sysusers/udev
-steps so they never touch the build host.
+and group steps so they never touch the build host.
 
 If `/dev/uinput` still shows `crw------- root root` after installing
 an older version (its rule was reloaded but never re-applied to the
@@ -86,16 +97,27 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --sysname-match=uinp
 
 **Why installation needs sudo:** it writes into system directories,
 installs a udev rule and a sysusers group definition, creates the
-`vpad` group and reloads the udev daemon — all privileged system
-configuration. The daemon itself never needs root: it runs as a
-systemd **user** service and gets device access through group
-membership (`vpad` for uinput, `input` for event nodes).
+`vpad` group, adds users to it and reloads the udev daemon — all
+privileged system configuration. The daemon itself never needs root: it
+runs as a systemd **user** service and gets device access through group
+membership (`vpad` for uinput and the optional kernel sink's
+`/dev/vpad-ctl`, `input` for event nodes).
 
-Adding your user to the groups is the one step no installer can do for
-you, since it would have to guess which users run the daemon. The new
-membership takes effect at the next login; to use it in the **current
-session without logging out**, run the commands that need it through
-the group:
+Install adds you to `vpad` automatically; membership only activates at
+the **next login**, and no installer can change the credentials of a
+session that is already running. A daemon running as a systemd user
+service inside your login session normally reads physical pads through
+the seat's device ACLs, so plain `vpad` membership is enough; add the
+`input` group only if you run the daemon or the test suite outside a
+login session:
+
+```sh
+sudo usermod -aG input $USER   # optional; then log out and back in
+```
+
+To use the new `vpad` membership in the **current session without
+logging out** (for example for a source build's test suite), run the
+commands that need it through the group:
 
 ```sh
 sg vpad -c 'make test WERROR=1'   # one command with the vpad group active
@@ -154,8 +176,8 @@ sudo apt install libudev-dev libsdl3-dev rpm dpkg                   # Debian/Ubu
 The 16 tests that drive real virtual gamepads through `/dev/uinput`
 need the same group access a normal install sets up (see Install — it
 is not test-specific). If vpad is already installed system-wide, the
-group and rules exist; just make sure your user is in the groups
-(`usermod` step above, then re-login). To prepare a machine *without*
+group, the membership and the rules exist; just log out and back in
+once after installing. To prepare a machine *without*
 installing the daemon:
 
 ```sh
@@ -163,7 +185,7 @@ sudo install -Dm644 packaging/vpad.sysusers /usr/lib/sysusers.d/vpad.conf
 sudo install -Dm644 packaging/99-vpad.rules /etc/udev/rules.d/99-vpad.rules
 sudo systemd-sysusers
 sudo udevadm control --reload-rules && sudo udevadm trigger
-sudo usermod -aG vpad,input $USER   # then log out and back in
+sudo usermod -aG vpad $USER   # then log out and back in
 ```
 
 Both steps above need privilege only to change system state; to pick

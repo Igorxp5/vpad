@@ -27,16 +27,23 @@ sudo dnf install ./vpad-<version>.x86_64.rpm    # Fedora
 sudo pacman -U ./vpad-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
 
-The package scripts create the `vpad` system group (sysusers) and
+The package scripts create the `vpad` system group (sysusers), add you
+to it (the `sudo` invoker, or — when that is unknown, e.g. in RPM and
+pacman scriptlets — every human user), and
 install and reload the udev rules (on Arch the systemd/udev package
-hooks apply them).
+hooks apply them and the shipped `vpad.install` hook adds the users).
+Group membership activates at the next login; after logging back in,
+enable the service once per user:
+
+```sh
+systemctl --user enable --now vpad.service
+```
 
 ### 2.2 From source
 
 ```sh
 make                 # builds build/bin/vpad (GNU make, GCC 12+)
-sudo make install    # binary, example config, udev rules, user unit, sysusers
-sudo usermod -aG vpad,input $USER   # then log out and back in
+sudo make install    # full system setup, vpad-group membership included
 ```
 
 `make install` stages:
@@ -49,13 +56,17 @@ sudo usermod -aG vpad,input $USER   # then log out and back in
   `/dev/vpad-ctl` (only used by the optional kernel sink, §9),
 - `~`-independent systemd **user** unit `vpad.service` with
   `Restart=always`,
-- the sysusers file that defines the `vpad` group.
+- the sysusers file that defines the `vpad` group,
+- `/usr/local/lib/vpad/vpad-group-setup.sh` — the group-membership
+  helper described below.
 
-It then runs `systemd-sysusers`, reloads the udev rules and re-applies
+It then runs `systemd-sysusers`, runs the group-setup helper (which
+adds the `sudo` invoker, or every human user, to the `vpad` group) and
+reloads the udev rules, re-applying
 them to existing devices (including the `/dev/uinput` node itself).
 `sudo make uninstall` removes exactly those files. Staged installs
 (`DESTDIR=...`, used by the packaging scripts) skip the sysusers/udev
-steps.
+and group steps.
 
 ### 2.3 Permissions
 
@@ -66,9 +77,15 @@ membership:
   kernel sink is used),
 - `input` — read the physical controller event nodes.
 
-`sudo usermod -aG vpad,input $USER` followed by a fresh login is the
-only way to make the groups effective for the systemd user service (the
-user manager keeps the group list from login time). To use the groups
+The `vpad` membership is automatic: packages and `sudo make install`
+add you through the group-setup helper (§2.2). The `input` group is
+**optional** — a daemon running inside your login session reads the
+physical pads through the seat's device ACLs; add `input` only if you
+run vpad outside a login session (`sudo usermod -aG input $USER`).
+
+Membership (automatic or manual) only becomes effective at a fresh
+login: the systemd user manager keeps the group list from login time,
+so re-login before starting `vpad.service`. To use the groups
 in one command without logging out: `sg vpad -c '...'`.
 
 If `/dev/uinput` still shows `crw------- root root` after an upgrade,

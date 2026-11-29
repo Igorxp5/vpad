@@ -86,8 +86,10 @@ At minimum:
 cannot find `sdl3`; in that case `make all`/`make test` still work and the
 probe-based tests report a skip (exit `77` convention). `make install`
 installs the binary, the example config, the udev rules, the systemd user
-unit and the sysusers group definition (§10.1); with an empty `DESTDIR`
-it also applies the group (`systemd-sysusers`), reloads the udev rules
+unit, the sysusers group definition and the group-setup helper script
+(§10.1); with an empty `DESTDIR`
+it also applies the group (`systemd-sysusers`), adds the installer's
+users to it (§10.1), reloads the udev rules
 and retriggers them on the existing devices, including the
 `/dev/uinput` node (§10.1). The
 fallback
@@ -170,6 +172,7 @@ point `BUILD` at a dedicated directory and follow the same layout.
     ├── 99-vpad.rules         (udev fallback classification + group access)
     ├── vpad.service          (systemd user service)
     ├── vpad.sysusers         (sysusers group definition)
+    ├── vpad-group-setup.sh   (adds installer/human users to the vpad group, §10.1)
     ├── vpad.ini.example
     ├── build-dist.sh         (source tarball, §10.3)
     ├── build-deb.sh          (.deb builder, §10.3)
@@ -1360,7 +1363,8 @@ userspace `vpad` package (harmless without the module); the module itself
 ships separately as `vpad-dkms` / `akmod-vpad` (§10.4).
 
 A host `make install` (empty `DESTDIR`) runs `systemd-sysusers` for the
-shipped fragment, reloads the udev rules and retriggers both the input
+shipped fragment, runs the group-setup helper below, reloads the udev
+rules and retriggers both the input
 subsystem and the `/dev/uinput` node itself (`udevadm trigger
 --sysname-match=uinput`: uinput is a `misc`-subsystem device, so an
 input-only trigger never re-applies its group/`0660` rule to the
@@ -1372,6 +1376,27 @@ Group membership added with `usermod` applies at the next login;
 session, but the systemd user manager keeps the login-time group list
 (`daemon-reexec` does not refresh it), so the user service needs a
 fresh login.
+
+`packaging/vpad-group-setup.sh` (installed as
+`$(PREFIX)/lib/vpad/vpad-group-setup.sh`) automates the membership step
+everywhere a package or a host install runs with privilege. It is
+called by `make install` (empty `DESTDIR`), the `.deb` `postinst`, the
+RPM `%post` and the Arch `vpad.install` pacman hook, right after the
+sysusers fragment is applied. Target users: `$SUDO_USER` when it names
+a non-root account; otherwise every human user (UID >= 1000 with a
+login-capable shell, minus `nobody`) — RPM and pacman run their scripts
+with a scrubbed environment, so the fallback is what makes them work.
+Membership is added with `usermod -aG vpad` only for users who are not
+members yet (idempotent), and the helper creates the group itself with
+`groupadd` if sysusers has not been applied yet (Arch). It deliberately
+does **not** touch the `input` group: blanket membership would grant
+every human user raw keyboard access, and a user-session daemon gets
+the physical pads through logind seat ACLs; the optional `input` step
+stays documented. The helper never fails a package transaction: every
+error is a warning on stderr and the exit status stays `0`. It honors
+two test hooks, `VPAD_PASSWD_FILE` and `VPAD_GROUP_SETUP_DRY_RUN=1`,
+used by the CLI test suite (faked `usermod`/`getent`/`groupadd` on
+`PATH`; no test touches the real group database).
 
 ### 10.2 systemd
 
@@ -1391,7 +1416,8 @@ service variant (reading `/etc/vpad/vpad.ini` and running as a dedicated
 user in the `vpad`/`input` groups) is future work.
 
 `make install DESTDIR=… [PREFIX=…]` stages binary, example config, udev
-rule, user unit and sysusers file; `make uninstall` removes exactly
+rule, user unit, sysusers file and group-setup helper (§10.1);
+`make uninstall` removes exactly
 those paths (covered by the CLI test suite round trip).
 
 ### 10.3 Distro packages and release pipeline
@@ -1411,7 +1437,8 @@ overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
 - `packaging/build-deb.sh VERSION` — `make install DESTDIR=…
   PREFIX=/usr` into a staging tree, then `dpkg-deb --build` (fallback:
   manual `debian-binary` + `control.tar.gz` + `data.tar.gz` via `ar`).
-  `postinst` runs `systemd-sysusers`, reloads the udev rules and
+  `postinst` runs `systemd-sysusers`, calls the group-setup helper
+  (§10.1), reloads the udev rules and
   retriggers the input subsystem plus the `/dev/uinput` node; the MIT
   `LICENSE` ships as `/usr/share/doc/vpad/copyright`. Inspecting the
   built `.deb` uses `dpkg-deb -c` (lines prefixed with mode/owner) or
@@ -1435,7 +1462,9 @@ overridable with `VPAD_OUT_DIR`; exit codes `0` / `2` invalid version /
   the tarball is repacked under the sanitized name (the RPM `-`→`~` idea,
   adapted so makepkg's extraction directory matches). The packages
   install the daemon under `/usr` with the same layout fixes as the
-  `.deb`/`.rpm`; `VPAD_ARCH_NODEPS=1` adds `makepkg --nodeps` (used by
+  `.deb`/`.rpm`; the Arch daemon package ships a `vpad.install` pacman
+  hook that calls the group-setup helper (§10.1) after install and
+  upgrade; `VPAD_ARCH_NODEPS=1` adds `makepkg --nodeps` (used by
   the gated tests). `makepkg` refuses to run as root, so the builder must
   run as a normal user (the release job creates one).
 

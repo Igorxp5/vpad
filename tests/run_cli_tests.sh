@@ -1251,6 +1251,165 @@ else
         "sysusers file not found"
 fi
 
+# --- packaging: vpad-group-setup helper (static wiring) -----------------------
+gs="$REPO_DIR/packaging/vpad-group-setup.sh"
+if [ -n "$REPO_DIR" ] && [ -r "$gs" ]; then
+    wiring=1
+    grep -qF 'install -Dm755 packaging/vpad-group-setup.sh' \
+        "$REPO_DIR/Makefile" || wiring=0
+    grep -qF 'lib/vpad/vpad-group-setup.sh' "$REPO_DIR/Makefile" || wiring=0
+    if grep -qF '/usr/lib/vpad/vpad-group-setup.sh' \
+        "$REPO_DIR/packaging/build-deb.sh" && \
+       grep -qF 'lib/vpad/vpad-group-setup.sh' "$REPO_DIR/packaging/vpad.spec" && \
+       grep -qF '/usr/lib/vpad/vpad-group-setup.sh' \
+        "$REPO_DIR/packaging/arch/vpad/vpad.install.in" && \
+       grep -qF "install='vpad.install'" "$REPO_DIR/packaging/arch/vpad/PKGBUILD.in"; then
+        :
+    else
+        wiring=0
+    fi
+    if [ "$wiring" -eq 1 ]; then
+        ok "the group-setup helper is installed and called by deb, RPM and Arch"
+    else
+        bad "the group-setup helper is installed and called by deb, RPM and Arch"
+    fi
+else
+    skip "the group-setup helper is installed and called by deb, RPM and Arch" \
+        "helper script not found"
+fi
+
+# --- packaging: vpad-group-setup helper (behavior, faked syscalls) -------------
+if [ -n "$REPO_DIR" ] && [ -r "$gs" ]; then
+        gstmp="$tmp/group-setup"
+    mkdir -p "$gstmp/fakebin"
+    # Absolute path for the interpreter: one error-path test runs the
+    # helper with a minimal PATH that has no 'sh' on it.
+    gs_sh=$(command -v sh || echo /bin/sh)
+
+    cat > "$gstmp/passwd" <<'EOF'
+root:x:0:0:root:/root:/bin/bash
+svc:x:999:999:service:/nonexistent:/bin/false
+alice:x:1000:1000:Alice:/home/alice:/bin/bash
+bob:x:1001:1001:Bob:/home/bob:/bin/sh
+carol:x:1002:1002:Carol:/home/carol:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+EOF
+
+    # Fake getent: 'vpad' exists with alice already a member.
+    cat > "$gstmp/fakebin/getent" <<'EOF'
+#!/bin/sh
+[ "$1" = group ] || exit 1
+[ "$2" = vpad ] || exit 1
+echo "vpad:x:900:alice"
+EOF
+    cat > "$gstmp/fakebin/groupadd" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+    cat > "$gstmp/fakebin/usermod" <<'EOF'
+#!/bin/sh
+echo "fake-usermod $*"
+EOF
+    chmod 755 "$gstmp/fakebin/getent" "$gstmp/fakebin/groupadd" \
+        "$gstmp/fakebin/usermod"
+
+    # SUDO_USER wins and is the only target.
+    out=$(SUDO_USER=bob VPAD_PASSWD_FILE="$gstmp/passwd" \
+        VPAD_GROUP_SETUP_DRY_RUN=1 PATH="$gstmp/fakebin:$PATH" \
+        sh "$gs" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF \
+        "dry-run: usermod -aG vpad bob"; then
+        ok "group-setup adds SUDO_USER to the vpad group"
+    else
+        bad "group-setup adds SUDO_USER to the vpad group; output: $out"
+    fi
+
+    # No SUDO_USER: all human users except existing members, nologin and
+    # nobody (bob yes; alice member already; svc/carol/nobody filtered).
+    out=$(env -u SUDO_USER VPAD_PASSWD_FILE="$gstmp/passwd" \
+        VPAD_GROUP_SETUP_DRY_RUN=1 PATH="$gstmp/fakebin:$PATH" \
+        sh "$gs" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF \
+        "dry-run: usermod -aG vpad bob" && \
+       ! printf '%s' "$out" | grep -qF 'usermod -aG vpad alice' && \
+       ! printf '%s' "$out" | grep -qF 'usermod -aG vpad svc' && \
+       ! printf '%s' "$out" | grep -qF 'usermod -aG vpad carol' && \
+       ! printf '%s' "$out" | grep -qF 'usermod -aG vpad nobody'; then
+        ok "group-setup falls back to human users, skipping members/nologin/nobody"
+    else
+        bad "group-setup falls back to human users, skipping members/nologin/nobody; output: $out"
+    fi
+
+    # Error path: usermod fails -> warning, but the transaction succeeds.
+    cat > "$gstmp/fakebin/usermod" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    out=$(SUDO_USER=bob VPAD_PASSWD_FILE="$gstmp/passwd" PATH="$gstmp/fakebin:$PATH" \
+        sh "$gs" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF \
+        "usermod -aG vpad bob failed"; then
+        ok "group-setup survives a failing usermod with a warning (exit 0)"
+    else
+        bad "group-setup survives a failing usermod with a warning (exit 0); rc=$rc output: $out"
+    fi
+
+    # Error path: no group and groupadd fails -> warning, exit 0.
+    cat > "$gstmp/fakebin/getent" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    cat > "$gstmp/fakebin/groupadd" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    out=$(SUDO_USER=bob VPAD_PASSWD_FILE="$gstmp/passwd" PATH="$gstmp/fakebin:$PATH" \
+        sh "$gs" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "groupadd failed"; then
+        ok "group-setup survives a missing group with a failing groupadd (exit 0)"
+    else
+        bad "group-setup survives a missing group with a failing groupadd (exit 0); rc=$rc output: $out"
+    fi
+
+    # Error path: usermod missing -> warning with the manual fallback.
+    # fakebin-nomod is a full PATH (the fakes plus the awk/grep/tr the
+    # helper itself needs) with no usermod anywhere on it.
+    mkdir -p "$gstmp/fakebin-nomod"
+    cp "$gstmp/fakebin/getent" "$gstmp/fakebin/groupadd" "$gstmp/fakebin-nomod/" 2>/dev/null
+    cat > "$gstmp/fakebin-nomod/getent" <<'EOF'
+#!/bin/sh
+[ "$1" = group ] || exit 1
+[ "$2" = vpad ] || exit 1
+echo "vpad:x:900:"
+EOF
+    for cmd in awk grep tr; do
+        src=$(command -v "$cmd") || src=""
+        [ -n "$src" ] && ln -sf "$src" "$gstmp/fakebin-nomod/$cmd"
+    done
+    if [ -e "$gstmp/fakebin-nomod/awk" ] && [ -e "$gstmp/fakebin-nomod/grep" ] && \
+       [ -e "$gstmp/fakebin-nomod/tr" ]; then
+        out=$(env -u SUDO_USER VPAD_PASSWD_FILE="$gstmp/passwd" \
+            PATH="$gstmp/fakebin-nomod" "$gs_sh" "$gs" 2>&1); rc=$?
+        if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "usermod not found"; then
+            ok "group-setup warns when usermod is missing (exit 0)"
+        else
+            bad "group-setup warns when usermod is missing (exit 0); rc=$rc output: $out"
+        fi
+    else
+        skip "group-setup warns when usermod is missing (exit 0)" \
+            "awk/grep/tr not available to build a minimal PATH"
+    fi
+else
+    skip "group-setup adds SUDO_USER to the vpad group" "helper script not found"
+    skip "group-setup falls back to human users, skipping members/nologin/nobody" \
+        "helper script not found"
+    skip "group-setup survives a failing usermod with a warning (exit 0)" \
+        "helper script not found"
+    skip "group-setup survives a missing group with a failing groupadd (exit 0)" \
+        "helper script not found"
+    skip "group-setup warns when usermod is missing (exit 0)" "helper script not found"
+fi
+
 # --- install/uninstall round trip through DESTDIR -------------------------------
 if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
     stage="$tmp/stage"
@@ -1262,6 +1421,7 @@ if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
        [ -r "$stage/etc/udev/rules.d/99-vpad.rules" ] && \
        [ -r "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
        [ -r "$stage/etc/sysusers.d/vpad.conf" ] && \
+       [ -r "$stage/usr/local/lib/vpad/vpad-group-setup.sh" ] && \
        grep -q "skipping systemd-sysusers" "$tmp/install.log"; then
         ok "make install stages binary, config, udev rule, unit and sysusers"
         inst_ok=1
@@ -1275,7 +1435,8 @@ if [ -n "$REPO_DIR" ] && command -v make >/dev/null 2>&1; then
        [ ! -e "$stage/usr/local/etc/vpad/vpad.ini.example" ] && \
        [ ! -e "$stage/etc/udev/rules.d/99-vpad.rules" ] && \
        [ ! -e "$stage/usr/local/lib/systemd/user/vpad.service" ] && \
-       [ ! -e "$stage/etc/sysusers.d/vpad.conf" ]; then
+       [ ! -e "$stage/etc/sysusers.d/vpad.conf" ] && \
+       [ ! -e "$stage/usr/local/lib/vpad/vpad-group-setup.sh" ]; then
         ok "make uninstall removes exactly what make install wrote"
     else
         bad "make uninstall removes exactly what make install wrote"

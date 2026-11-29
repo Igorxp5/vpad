@@ -7,10 +7,11 @@
 # substitution fails loudly.
 #
 # The daemon package mirrors `make install PREFIX=/usr`: binary, example
-# config under /etc/vpad, udev rules, systemd user unit and sysusers group
-# definition. Arch's systemd package runs systemd-sysusers for files under
-# /usr/lib/sysusers.d and udevd picks up /usr/lib/udev/rules.d on its own,
-# so no .install helper is needed for the group or the rules.
+# config under /etc/vpad, udev rules, systemd user unit, sysusers group
+# definition and the vpad-group-setup helper. Arch's systemd package runs
+# systemd-sysusers for files under /usr/lib/sysusers.d and udevd picks up
+# /usr/lib/udev/rules.d on its own; the shipped vpad.install hook adds
+# the installer/human users to the 'vpad' group after install/upgrade.
 #
 # For an AUR upload, replace the local source with the release URL, e.g.
 #   source=("vpad-$pkgver.tar.gz::https://github.com/igorxp5/vpad/releases/download/v@VPAD_DIST_VERSION@/vpad-@VPAD_DIST_VERSION@.tar.gz")
@@ -25,6 +26,7 @@ url="https://github.com/igorxp5/vpad"
 license=('MIT')
 depends=('systemd')
 optdepends=('vpad-dkms: optional persistent kernel sink module (sink = kernel)')
+install='vpad.install'
 source=("vpad-$pkgver.tar.gz")
 sha256sums=('@VPAD_SHA256@')
 

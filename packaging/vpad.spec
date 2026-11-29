@@ -41,8 +41,9 @@ physical controllers to them with per-device mapping profiles, so
 emulators (Cemu, PCSX2) and Steam see a stable controller identity.
 Force feedback is bridged from the virtual pad to the bound physical
 controller. Ships the daemon, udev rules granting the 'vpad' group
-access to /dev/uinput, the systemd user service and the sysusers group
-definition.
+access to /dev/uinput, the systemd user service, the sysusers group
+definition and a helper that adds installer/human users to the 'vpad'
+group on install.
 
 %prep
 %setup -q -n vpad-%{vpad_dist_version}
@@ -71,6 +72,12 @@ sed -i 's|^ExecStart=/usr/local/bin/vpad$|ExecStart=%{_bindir}/vpad|' \
 if [ -x "%{_bindir}/systemd-sysusers" ]; then
     %{_bindir}/systemd-sysusers %{_prefix}/lib/sysusers.d/vpad.conf || :
 fi
+# Add the installer's users to the 'vpad' group. RPM scrubs the script
+# environment, so the helper falls back to all human users (UID >= 1000)
+# when SUDO_USER is not passed through. It never fails the transaction.
+if [ -x "%{_prefix}/lib/vpad/vpad-group-setup.sh" ]; then
+    %{_prefix}/lib/vpad/vpad-group-setup.sh || :
+fi
 if [ -x "%{_bindir}/udevadm" ]; then
     %{_bindir}/udevadm control --reload-rules || :
     %{_bindir}/udevadm trigger --subsystem-match=input || :
@@ -88,6 +95,7 @@ fi
 %{_prefix}/lib/udev/rules.d/99-vpad-ctl.rules
 %{_prefix}/lib/systemd/user/vpad.service
 %{_prefix}/lib/sysusers.d/vpad.conf
+%attr(0755,root,root) %{_prefix}/lib/vpad/vpad-group-setup.sh
 
 %changelog
 * Fri Nov 20 2026 vpad project - 0.1.0-1

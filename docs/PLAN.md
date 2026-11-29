@@ -946,3 +946,33 @@ Tests:
   §12.1, USAGE §5. Verification: `make test WERROR=1` → TOTAL ran=331
   passed=323 skipped=8 failed=0 on a fully-permissioned host (installed
   `vpad.service` stopped for the gated suites).
+- 2026-11-28 — **Packaging: automatic vpad-group membership** (user
+  direction; no new milestone). Packages and `sudo make install` now
+  add the daemon users to the `vpad` group instead of only printing a
+  `usermod` hint. New shared helper
+  `packaging/vpad-group-setup.sh` (installed as
+  `$(PREFIX)/lib/vpad/vpad-group-setup.sh`) is called by `make install`
+  (empty `DESTDIR`), the `.deb` `postinst`, the RPM `%post` and a new
+  Arch `vpad.install` pacman hook (`install=` added to
+  `packaging/arch/vpad/PKGBUILD.in`; `build-arch.sh` already staged
+  `$pkg.install.in` files). Target users (product decision):
+  `$SUDO_USER` when it names a non-root account, else every human user
+  (UID >= 1000, login-capable shell, minus `nobody`) — RPM/pacman
+  scriptlets run with a scrubbed environment, so the fallback is what
+  makes them work. The helper creates the group with `groupadd` when
+  sysusers has not been applied yet (Arch), adds members idempotently
+  via `usermod -aG`, never fails a transaction (errors are warnings,
+  exit stays 0) and prints the follow-up hints (fresh login before
+  enabling the user service,
+  optional `input` group). Deliberate scope decision: only `vpad` is
+  automated, not `input` — blanket `input` membership would grant every
+  human user raw keyboard access, and a user-session daemon reads the
+  physical pads through logind seat ACLs. Test hooks
+  `VPAD_PASSWD_FILE` / `VPAD_GROUP_SETUP_DRY_RUN=1` keep the new CLI
+  tests deterministic (faked `usermod`/`getent`/`groupadd` on `PATH`;
+  success, idempotency, fallback and three error paths; the real group
+  database is never touched). The DESTDIR install/uninstall round trip
+  asserts the helper is staged and removed. Docs: ARCHITECTURE §10.1
+  (helper contract), §10.2, §10.3, file tree; README and USAGE install
+  flows updated (membership automatic, re-login before starting the
+  user service, `input` optional). Verification: `make test WERROR=1`.
