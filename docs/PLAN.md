@@ -911,3 +911,38 @@ Tests:
   grab semantics). Verification: `make test WERROR=1` → TOTAL ran=327
   passed=319 skipped=8 failed=0 on a fully-permissioned host (installed
   `vpad.service` stopped for the gated suites).
+- 2026-11-28 — **M5 follow-up: map wizard never mutes stdin; single-key
+  commands without Enter.** Bug (user-reported at the `lt_button` prompt):
+  the wizard's poll loop treated any controller-fd readiness as a press,
+  but `wizard_wait_press()` discarded benign queued events (a release, an
+  `EV_ABS` returning to 0, `EV_SYN`) and then **blocked in `read()`**
+  waiting for a real press — while blocked, stdin was never polled again,
+  so `n`/`b`/`q` (even with Enter) did nothing until the next controller
+  press. Any trailing benign event muted the keyboard (releasing the RT
+  trigger at the previous step was enough to hit it at
+  "left trigger digital button"). Fix: the device fd is opened
+  `O_NONBLOCK` and `wizard_wait_press()` is a drain seam — it reads until
+  `EAGAIN`, returns `0` on a press, `-EAGAIN` when only benign events
+  were queued (the CLI re-polls; the per-step deadline still applies) and
+  `-EIO` on EOF/errors (`EINTR` retried). Per user direction the wizard
+  commands also became true single keypresses: new `src/cli/keyinput.c`
+  seam switches a tty stdin to cbreak **without echo** (keys never appear
+  in the output, no Enter) with `n`/`b`/`q` (case-insensitive) and
+  unknown bytes ignored so a stray key cannot silently skip a control;
+  the terminal is restored on every exit path and by SIGINT/SIGTERM/
+  SIGHUP handlers, with `TCSAFLUSH` so leftover keystrokes cannot leak
+  into the later overwrite confirmation. Non-tty stdin keeps the
+  word-per-line protocol for scripted sessions. Tests:
+  `wiz_wait_press_nonblocking_drain` (benign-only queue → `-EAGAIN`,
+  next drain picks up a queued press) and a new `test_keyinput.c` suite
+  over a `posix_openpt` pty (single-key skip/back/cancel without Enter,
+  unknown bytes and bare Enter ignored, cbreak-no-echo while active,
+  termios byte-identical after `cli_keys_end`, idempotent `end`) plus the
+  pipe line-protocol path (`back`/`q`/anything, EOF `-EIO`); pty tests
+  skip 77 when no pty is available. Verified end to end against
+  `vpad-fake-source` through a pty: 21 Enter-less `n` skips, a stray `x`
+  ignored, `q` cancels with exit 1 and no config written, and the piped
+  path still completes all 23 controls. Docs: ARCHITECTURE §3.3/§8/
+  §12.1, USAGE §5. Verification: `make test WERROR=1` → TOTAL ran=331
+  passed=323 skipped=8 failed=0 on a fully-permissioned host (installed
+  `vpad.service` stopped for the gated suites).

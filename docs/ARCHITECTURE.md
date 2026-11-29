@@ -247,6 +247,7 @@ virtual pad as a batch followed by one `EV_SYN`/`SYN_REPORT`.
 | `ff` | Translate virtual FF effects to physical FF |
 | `config_edit` | Merge/upsert `[device]`/`[profile:]` sections in INI text |
 | `wizard` | `vpad map` interactive mapping state machine |
+| `keyinput` | `vpad map` stdin command seam (tty single-key / piped lines) |
 | `main` | CLI, signal handling, event loop, lifecycle |
 
 ### 3.4 Interfaces
@@ -1248,11 +1249,23 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   The wizard then walks all 23 virtual controls in
   config-key order: for each it prompts, waits up to `--timeout` seconds
   (default 10) for a press on the device (`EV_KEY` value 1 or `EV_ABS`
-  value != 0) or a stdin command:
-  `n`/anything = skip, `q` = cancel, `b`/`back` = roll back to the
+  value != 0) or a stdin command (`src/cli/keyinput.c`):
+  `n` = skip, `q` = cancel, `b` = roll back to the
   previous control — it is re-prompted with its recorded or skipped state
   discarded; at the first control the re-prompt happens without changing
-  anything. The press is recorded as the full `(ev_type, code, polarity)`
+  anything. When stdin is a terminal, commands are single keypresses
+  (`n`/`b`/`q`, case-insensitive) read in cbreak mode without echo: no
+  Enter is needed and the key never appears in the output; any other
+  byte is ignored so a stray keypress cannot silently skip a control.
+  The terminal is restored on every exit path and by SIGINT/SIGTERM/
+  SIGHUP handlers installed for the session. When stdin is not a
+  terminal (piped/scripted sessions) the classic word-per-line protocol
+  stays available (`n`, `s`, `q`/`cancel`, `b`/`back`, anything else
+  skips). The device fd is opened `O_NONBLOCK` and the poll loop polls
+  device and stdin together: benign queued events (a release, an `EV_ABS`
+  returning to 0, `EV_SYN`) are drained by `wizard_wait_press`, which
+  returns `-EAGAIN` so the loop re-polls instead of blocking in `read()`
+  with stdin unpolled (that blocking once muted `n`/`b`/`q`). The press is recorded as the full `(ev_type, code, polarity)`
   triple: for an `EV_ABS` source the `polarity` is the sign of the
   triggering value (`-1`/`+1`), for `EV_KEY` it is 0. This lets a
   hat-based D-pad map correctly, where up/down share `ABS_HAT0Y` and
@@ -1272,7 +1285,9 @@ Pinned down in the profile implementation (`src/virtual/identity.c`, `src/config
   nothing. On every exit path the device fd is closed *before* the lease
   connection, so the daemon's re-grab never races a still-held
   `EVIOCGRAB`. Exit `0`/`1`/`2` as for `attach`. The wizard state machine
-  is unit-testable without hardware (fd seam over a pipe).
+  is unit-testable without hardware (fd seam over a pipe; the stdin
+  command seam over a pty built with `posix_openpt`, skipped when no
+  pty is available).
 - The config editor (`src/config/edit.c`) is pure text transformation:
   it preserves comments and unrelated sections, normalizes the trailing
   newline, and reports whether the target section already existed so
@@ -1574,11 +1589,20 @@ No hardware required:
   a row undo two recorded controls and clear two skips (both re-record
   cleanly), unnamed codes rejected, and `wizard_wait_press` over a pipe
   (captures the `EV_ABS` value sign as polarity, ignores
-  releases/SYN/neutral, reports EOF as `-EIO`, never hangs). Hat D-pad:
+  releases/SYN/neutral, reports EOF as `-EIO`, never hangs; on a
+  non-blocking fd a queue of only benign events returns `-EAGAIN`
+  without blocking and a press queued afterwards is picked up by the
+  next drain). Hat D-pad:
   both directions of one axis record and render `ABS_HAT0Y:-1`/`:1`
   (and `ABS_HAT0X` for left/right), a `BTN_DPAD_*` axis control renders
   with no token, a wrong-direction axis press is rejected `-EINVAL`, and
   an axis-sourced plain button needs an explicit `±1`.
+- stdin command seam (§8, `vpad map`): over a pty (`posix_openpt`,
+  skipped when unavailable) single keypresses act without Enter, unknown
+  bytes and Enter alone are ignored, cbreak-without-echo is active while
+  the session runs and the terminal is restored afterwards; over a pipe
+  the word-per-line protocol still maps `back`/`q`/anything and reports
+  EOF as `-EIO`; `cli_keys_end` is idempotent.
 
 ### 12.2 Integration tests
 

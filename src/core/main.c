@@ -26,6 +26,7 @@
  */
 #include "config/config.h"
 #include "config/edit.h"
+#include "cli/keyinput.h"
 #include "cli/wizard.h"
 #include "core/util.h"
 #include "physical/hotplug.h"
@@ -1787,8 +1788,16 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
     wizard_init(&wiz, profile, cand[0].key);
 
     printf("mapping '%s' (%s)\n", cand[0].name, cand[0].path);
-    printf("press the requested control on the controller; type 'n' to "
+    printf("press the requested control on the controller; press 'n' to "
            "skip, 'b' to go back, 'q' to cancel.\n");
+
+    /* Single-key stdin (no echo, no Enter) when stdin is a terminal;
+     * piped/scripted stdin keeps the word-per-line protocol. */
+    struct cli_keys keys;
+    (void)cli_keys_begin(&keys);
+    if (keys.tty) {
+        printf("(a single keypress is enough, no Enter)\n");
+    }
 
     bool stdin_eof = false;
     while (!wizard_done(&wiz)) {
@@ -1829,6 +1838,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                     continue;
                 }
                 fprintf(stderr, "vpad: poll failed: %s\n", strerror(errno));
+                cli_keys_end(&keys);
                 close(fd);
                 ipc_client_map_end(lease_fd);
                 return 1;
@@ -1837,22 +1847,22 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                 fprintf(stderr, "vpad: no input within %u s on '%s': "
                                 "cancelling without writing any "
                                 "configuration\n", timeout_s, cand[0].name);
+                cli_keys_end(&keys);
                 close(fd);
                 ipc_client_map_end(lease_fd);
                 return 1;
             }
             if (npfd == 2u && (pfd[1].revents & POLLIN) != 0) {
-                char line[256];
-                if (fgets(line, sizeof(line), stdin) == NULL) {
+                enum cli_key key = CLI_KEY_SKIP;
+                int krc = cli_keys_read(&keys, &key);
+                if (krc == -EIO) {
                     stdin_eof = true;
-                } else if (strcmp(line, "q\n") == 0 ||
-                           strcmp(line, "Q\n") == 0 ||
-                           strcmp(line, "cancel\n") == 0) {
+                } else if (krc != 0) {
+                    /* Unknown key on a tty: ignored, keep waiting. */
+                } else if (key == CLI_KEY_CANCEL) {
                     settled = true;
                     cancelled = true;
-                } else if (strcmp(line, "b\n") == 0 ||
-                           strcmp(line, "B\n") == 0 ||
-                           strcmp(line, "back\n") == 0) {
+                } else if (key == CLI_KEY_BACK) {
                     settled = true;
                     rolled_back = true;
                     if (wizard_back(&wiz) == 0) {
@@ -1863,7 +1873,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                                "press it now\n");
                     }
                 } else {
-                    settled = true; /* n, s or anything else: skip */
+                    settled = true; /* 'n': skip */
                 }
                 continue;
             }
@@ -1879,6 +1889,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                 if (wrc != 0) {
                     fprintf(stderr, "vpad: lost '%s' while mapping: "
                                     "cancelling\n", cand[0].path);
+                    cli_keys_end(&keys);
                     close(fd);
                     ipc_client_map_end(lease_fd);
                     return 1;
@@ -1928,6 +1939,7 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
         if (cancelled) {
             fprintf(stderr, "vpad: wizard cancelled: no configuration "
                             "written\n");
+            cli_keys_end(&keys);
             close(fd);
             ipc_client_map_end(lease_fd);
             return 1;
@@ -1942,9 +1954,12 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
             printf("     -> skipped\n");
         }
     }
-    /* Mapping is done. Drop our own grab *before* ending the lease: the
-     * daemon re-grabs the source as soon as the lease connection closes,
-     * and that grab must not race our still-held EVIOCGRAB. */
+    /* Mapping is done. Restore the terminal first so the overwrite
+     * confirmation below is a normal line prompt. Drop our own grab
+     * *before* ending the lease: the daemon re-grabs the source as soon
+     * as the lease connection closes, and that grab must not race our
+     * still-held EVIOCGRAB. */
+    cli_keys_end(&keys);
     close(fd);
     ipc_client_map_end(lease_fd);
 

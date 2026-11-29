@@ -213,9 +213,13 @@ The wizard walks the virtual controls one by one — it shows which
 control to map (A, B, left stick X, ...) and waits (10 s per control,
 `--timeout` to change) for you to press the corresponding button on the
 physical controller. It records the pressed evdev code, rejects
-duplicate codes, lets you skip a control, and lets you roll back: type
-`b` (or `back`) to return to the previous control and record it again
-when you pressed the wrong button. Many controllers report the D-pad as
+duplicate codes, lets you skip a control, and lets you roll back. In a
+terminal these are single keypresses — no Enter, and the key is not
+echoed: `n` skips the control, `b` returns to the previous control and
+re-prompts it (for when you pressed the wrong button), `q` cancels
+without writing anything; any other key is ignored. (When stdin is a
+pipe, for example in scripts, send one word per line instead: `n`, `q`,
+`back`.) Many controllers report the D-pad as
 a *hat*: D-pad up and down then share one evdev axis code
 (`ABS_HAT0Y`) and left and right share another (`ABS_HAT0X`), with the
 direction carried in the value sign. The wizard records that sign too,

@@ -20,6 +20,7 @@ void suite_source(void);
 void suite_sink(void);
 void suite_ff(void);
 void suite_wizard(void);
+void suite_keyinput(void);
 
 int main(void)
 {
@@ -37,6 +38,7 @@ int main(void)
     suite_sink();
     suite_ff();
     suite_wizard();
+    suite_keyinput();
 
     printf("SUMMARY ran=%u passed=%u skipped=%u failed=%u\n", t_ran, t_passed,
            t_skipped, t_failed);
