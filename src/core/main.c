@@ -1732,7 +1732,10 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
                  (unsigned)cand[0].vendor, (unsigned)cand[0].product);
     }
 
-    int fd = open(cand[0].path, O_RDONLY | O_CLOEXEC);
+    /* O_NONBLOCK: the wizard polls the device and stdin together, so a
+     * benign queued event (a release, an EV_ABS back to 0) must never
+     * leave wizard_wait_press() blocked in read() with stdin unpolled. */
+    int fd = open(cand[0].path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         fprintf(stderr, "vpad: cannot open '%s': %s (add the user to the "
                         "'input' group?)\n", cand[0].path, strerror(errno));
@@ -1866,7 +1869,14 @@ static int cmd_map(const struct vpad_config *cfg, const char *input_dir,
             }
             if ((pfd[0].revents & POLLIN) != 0) {
                 struct wiz_press press;
-                if (wizard_wait_press(fd, &press) != 0) {
+                int wrc = wizard_wait_press(fd, &press);
+                if (wrc == -EAGAIN) {
+                    /* Only benign events (a release, an axis returning
+                     * to 0) were queued: back to poll(), so stdin stays
+                     * responsive instead of blocking in read(). */
+                    continue;
+                }
+                if (wrc != 0) {
                     fprintf(stderr, "vpad: lost '%s' while mapping: "
                                     "cancelling\n", cand[0].path);
                     close(fd);
